@@ -1,0 +1,294 @@
+# SentinelLoop AI configuration.
+#
+#   sentinelloop init-config          # copies this file to ./sentinelloop.yaml
+#
+# Every key is optional: anything you leave out falls back to the value shown here.
+
+# standard        Sequential loop, exact-signature recall, human-gated live fixes.
+# enterprise_hub  Adds sandbox replay, parallel fleet jobs, semantic recall and vision.
+tier: standard
+
+state_dir: .sentinelloop
+
+llm:
+  provider: ollama                      # ollama | lmstudio
+  base_url: http://127.0.0.1:11434      # LM Studio default: http://127.0.0.1:1234
+  model: qwen2.5-coder:14b
+  temperature: 0.1
+  context_tokens: 16384
+  timeout_seconds: 300
+  # SentinelLoop refuses to send data to an LLM outside your private network
+  # unless you turn this on.
+  allow_public_endpoint: false
+
+embeddings:                             # enterprise_hub only
+  enabled: true
+  model: nomic-embed-text               # `ollama pull nomic-embed-text`
+  min_similarity: 0.80                  # cosine threshold for embedding matches
+  min_similarity_tfidf: 0.35            # threshold when no embedding model is available
+
+vision:                                 # enterprise_hub only
+  enabled: false
+  model: qwen2.5vl:7b                   # any local vision model, e.g. gemma3
+
+online_intel:
+  # Off by default. When on, only package names, versions, and product names are
+  # sent. Host names, IPs, paths, user names, and logs are never sent.
+  enabled: false
+  cache_path: .sentinelloop_intel.sqlite
+  cache_ttl_hours: 24
+  timeout_seconds: 10
+  # Glob patterns for internal package names that must never be looked up.
+  private_packages: []
+
+stability:
+  required_clean_passes: 3              # values below 3 are raised to 3
+  pass_interval_seconds: 5
+  max_fix_attempts: 3
+  max_iterations: 25
+
+sandbox:                                # enterprise_hub only
+  # workspace  Runs checks on a copy in a temporary folder. Protects your files, but
+  #            the changed code still runs on this machine with your permissions.
+  # docker     Runs checks in a container with no network. Needs `image`.
+  # auto       docker if `image` is set and Docker is running, otherwise workspace.
+  backend: auto
+  image: ""                             # docker image holding your project's toolchain
+  memory: 1g
+  cpus: "1.0"
+  timeout_seconds: 600
+
+guardrails:
+  # Extra regular expressions to block, on top of the built-in denylist.
+  # The built-in denylist cannot be turned off.
+  extra_denylist: []
+
+hub:
+  host: 127.0.0.1                       # use 0.0.0.0 to accept agents from other machines
+  port: 8787
+  public_url: ""                        # e.g. https://help.example.internal
+  tls_cert: ""
+  tls_key: ""
+  max_parallel_jobs: 8                  # enterprise_hub only; standard runs one at a time
+  max_photo_bytes: 6000000
+  portal_tickets_per_minute: 6          # per client address
+
+agent:
+  hub_url: ""
+  telemetry_interval_seconds: 30
+  read_only: false                      # true = refuse every state-changing command
+
+# What `--mode general` tests. If `checks` is empty, SentinelLoop detects pytest,
+# npm, Go, and Cargo projects.
+project:
+  checks: []
+  #  - name: unit tests
+  #    command: python -m pytest -q
+  #    timeout_seconds: 600
+  web_targets: []
+  #  - name: storefront
+  #    url: http://127.0.0.1:3000
+  #    explore_pages: 5
+  #    allow_form_fuzz: false           # true types edge-case text into forms (never submits)
+  #    steps:
+  #      - {action: click, selector: "text=Sign in"}
+  #      - {action: expect_text, value: "Welcome"}
+  fuzz_targets: []                      # CLI programs to fuzz inside a throwaway copy
+  #  - python -m mytool
+  serial_ports: []
+  #  - {port: /dev/ttyUSB0, baud: 115200, seconds: 10}
+  android: false
+  ios: false
+  harden_tests: false                   # true = ask the AI to add tests for untested functions
+  max_hardening_tests: 3
+
+# Named projects an admin may start from the Hub dashboard.
+hub_projects: {}
+#  storefront: /srv/checkouts/storefront
+
+# Direct fallbacks for hosts with no connected agent.
+# SSH uses your system `ssh` client and keys. WinRM reads its credentials from the
+# SENTINELLOOP_WINRM_USER and SENTINELLOOP_WINRM_PASSWORD environment variables.
+remote_hosts: {}
+#  web-01:
+#    transport: ssh
+#    address: web-01.example.internal
+#    user: support
+#    port: 22
+#    os: linux
+
+# ---------------------------------------------------------------------------
+# Support playbooks
+#
+# diagnostics    Read-only commands. Anything the guardrails cannot prove is
+#                read-only waits for approval instead of running.
+# rules          Matched against diagnostic output when no LLM is available, and
+#                given to the LLM as hints.
+# remediations   Vetted fixes. `end_user_approvable: true` lets the person who
+#                raised the ticket press "Fix It Now"; all others need an admin.
+#                Add `container: name` to run the fix inside a Docker container. On
+#                enterprise_hub it is first replayed in a clone and must pass
+#                `container_checks` three times.
+# health_checks  Must pass on three consecutive rounds before a ticket closes.
+# {{name}}       Filled from `params`, or from `--param name=value`.
+# ---------------------------------------------------------------------------
+playbooks:
+  linux_web_502_proxy:
+    title: Website gateway error (502/503/504)
+    os: linux
+    symptoms: [connection, app_frozen]
+    keywords: ["502", "503", "504", bad gateway, gateway timeout, website, web page, site is down, nginx, proxy, upstream]
+    params: {proxy: nginx, backend: app, port: "80"}
+    diagnostics:
+      - systemctl is-active {{proxy}}
+      - systemctl status {{backend}} --no-pager --lines=30
+      - ss -ltn
+      - journalctl -u {{proxy}} -n 80 --no-pager
+      - journalctl -u {{backend}} -n 80 --no-pager
+      - tail -n 80 /var/log/nginx/error.log
+    rules:
+      - match: "connect\\(\\) failed|Connection refused|no live upstreams|upstream prematurely closed"
+        root_cause: The reverse proxy is healthy but the application behind it is not accepting connections.
+        remediation: restart_backend
+      - match: "Active: (failed|inactive)"
+        root_cause: The application service behind the reverse proxy has stopped.
+        remediation: restart_backend
+      - match: "upstream timed out"
+        root_cause: The application behind the reverse proxy is too slow to answer.
+        remediation: restart_backend
+    remediations:
+      restart_backend:
+        description: Restart the application behind the web proxy
+        command: sudo -n systemctl restart {{backend}}
+        end_user_approvable: true
+      restart_proxy:
+        description: Restart the web proxy
+        command: sudo -n systemctl restart {{proxy}}
+        end_user_approvable: false
+    health_checks:
+      - command: systemctl is-active {{backend}}
+        expect: "^active"
+      - command: curl -fsS -m 10 -o /dev/null http://127.0.0.1:{{port}}/
+
+  linux_service_crash_resource:
+    title: Linux service crashing or out of resources
+    os: linux
+    symptoms: [app_frozen, slow]
+    keywords: [crash, crashed, keeps stopping, slow, out of memory, oom, killed, disk full, no space left, service, frozen]
+    params: {service: app}
+    diagnostics:
+      - systemctl status {{service}} --no-pager --lines=30
+      - systemctl show {{service}} -p NRestarts -p Result -p ExecMainStatus -p MemoryCurrent
+      - journalctl -u {{service}} -n 100 --no-pager
+      - journalctl -k -n 100 --no-pager
+      - df -h
+      - free -m
+      - ps aux --sort=-%mem | head -n 15
+    rules:
+      - match: "No space left on device|\\b100%\\s+/"
+        root_cause: The disk is full, so the service cannot write its files.
+        remediation: trim_journal
+      - match: "Out of memory|oom-kill|Result=oom-kill"
+        root_cause: The system ran out of memory and stopped the service to protect itself.
+        remediation: restart_service
+      - match: "Active: (failed|inactive)|Result=exit-code"
+        root_cause: The service stopped after an error and did not start again.
+        remediation: restart_service
+    remediations:
+      restart_service:
+        description: Restart the affected service
+        command: sudo -n systemctl restart {{service}}
+        end_user_approvable: true
+      trim_journal:
+        description: Trim old system journal entries to 200 MB to free disk space
+        command: sudo -n journalctl --vacuum-size=200M
+        end_user_approvable: false
+    health_checks:
+      - command: systemctl is-active {{service}}
+        expect: "^active"
+      - command: df -P /
+        reject: "\\b100%\\s+/"
+
+  windows_iis_app_pool:
+    title: IIS application pool stopped
+    os: windows
+    symptoms: [app_frozen, connection]
+    keywords: [iis, app pool, application pool, "503", service unavailable, website, web page, intranet, w3svc, was]
+    params: {pool: DefaultAppPool}
+    diagnostics:
+      - Get-Service -Name W3SVC,WAS | Select-Object Name,Status,StartType
+      - Get-WebAppPoolState -Name {{pool}} | Select-Object -ExpandProperty Value
+      - Get-WinEvent -LogName System -MaxEvents 200 | Where-Object {$_.ProviderName -eq 'Microsoft-Windows-WAS'} | Select-Object -First 20 TimeCreated,Id,Message | Format-List
+      - Get-WinEvent -LogName Application -MaxEvents 100 | Where-Object {$_.LevelDisplayName -eq 'Error'} | Select-Object -First 15 TimeCreated,ProviderName,Message | Format-List
+    rules:
+      - match: "rapid.?fail|automatically disabled"
+        root_cause: The application pool crashed repeatedly and Windows switched it off (rapid-fail protection).
+        remediation: start_pool
+      - match: "(?m)^\\s*Stopped\\s*$"
+        root_cause: The application pool that runs the website is stopped.
+        remediation: start_pool
+    remediations:
+      start_pool:
+        description: Start the website's application pool
+        command: Start-WebAppPool -Name {{pool}}
+        end_user_approvable: true
+      recycle_pool:
+        description: Recycle the website's application pool
+        command: Restart-WebAppPool -Name {{pool}}
+        end_user_approvable: true
+    health_checks:
+      - command: Get-WebAppPoolState -Name {{pool}} | Select-Object -ExpandProperty Value
+        expect: "^\\s*Started"
+
+  windows_auth_ad_lockout:
+    title: Active Directory account lockout
+    os: windows
+    symptoms: [connection]
+    keywords: [locked out, lockout, locked, password, login, log in, sign in, cannot sign in, account, active directory, credentials]
+    params: {user: ""}
+    diagnostics:
+      - Get-ADUser -Identity {{user}} -Properties LockedOut,Enabled,PasswordExpired,BadLogonCount,LastBadPasswordAttempt | Select-Object SamAccountName,LockedOut,Enabled,PasswordExpired,BadLogonCount,LastBadPasswordAttempt | Format-List
+      - Get-WinEvent -LogName Security -MaxEvents 500 | Where-Object {$_.Id -eq 4740} | Select-Object -First 10 TimeCreated,Message | Format-List
+    rules:
+      - match: "LockedOut\\s*:\\s*True"
+        root_cause: The account was locked after several failed sign-in attempts.
+        remediation: unlock_account
+      - match: "PasswordExpired\\s*:\\s*True"
+        root_cause: The account password has expired and must be changed by the account owner.
+        remediation: ""
+    remediations:
+      unlock_account:
+        # An identity change: the requester must never be able to approve it alone.
+        description: Unlock the user's Active Directory account after verifying who they are
+        command: Unlock-ADAccount -Identity {{user}}
+        end_user_approvable: false
+    health_checks:
+      - command: Get-ADUser -Identity {{user}} -Properties LockedOut | Select-Object -ExpandProperty LockedOut
+        expect: "^\\s*False"
+
+  windows_service_port_conflict:
+    title: Windows service blocked by a port conflict
+    os: windows
+    symptoms: [app_frozen, connection]
+    keywords: [port, already in use, address in use, "10048", service will not start, won't start, cannot start, conflict, bind]
+    params: {service: Spooler, port: "8080"}
+    diagnostics:
+      - Get-Service -Name {{service}} | Select-Object Name,Status,StartType
+      - Get-NetTCPConnection -LocalPort {{port}} -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess
+      - Get-Process | Sort-Object -Property WorkingSet -Descending | Select-Object -First 25 Id,ProcessName,Path
+      - Get-WinEvent -LogName System -MaxEvents 200 | Where-Object {$_.ProviderName -eq 'Service Control Manager'} | Select-Object -First 20 TimeCreated,Id,Message | Format-List
+    rules:
+      - match: "10048|address already in use|only one usage of each socket address"
+        root_cause: Another program is already using the network port that this service needs.
+        remediation: ""
+      - match: "\\bStopped\\b"
+        root_cause: The Windows service is stopped.
+        remediation: restart_service
+    remediations:
+      restart_service:
+        description: Restart the affected Windows service
+        command: Restart-Service -Name {{service}}
+        end_user_approvable: true
+    health_checks:
+      - command: Get-Service -Name {{service}} | Select-Object -ExpandProperty Status
+        expect: "^\\s*Running"

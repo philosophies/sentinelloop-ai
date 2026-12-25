@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SentinelLoop Hub</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <main id="signin" class="signin" hidden>
+    <form id="signin-form" class="panel stack">
+      <h1>Sign in to the Hub</h1>
+      <label>Admin token
+        <input id="token" type="password" autocomplete="current-password" required>
+      </label>
+      <button class="button primary" type="submit">Sign in</button>
+      <p id="signin-error" class="error" role="alert"></p>
+      <p class="small muted">To see the token, run <code>sentinelloop hub --show-tokens</code> on the Hub computer.</p>
+    </form>
+  </main>
+  <div id="app" hidden>
+    <header class="bar">
+      <span class="brand"><img src="/static/icon.svg" alt="">SentinelLoop</span>
+      <nav id="tabs" class="tabs" role="tablist" aria-label="Sections"></nav>
+      <button id="signout" class="button" type="button">Sign out</button>
+    </header>
+    <main class="board stack">
+      <div id="facts" class="facts small muted"></div>
+      <p id="notice" class="error" role="alert"></p>
+      <div id="view" role="tabpanel"></div>
+    </main>
+  </div>
+</body>
+</html>

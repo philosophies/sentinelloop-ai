@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# SentinelLoop runtime state (issues, logs, tickets, hub secrets)
+.sentinelloop/
+.sentinelloop_intel.sqlite*
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+
+# Local configuration and secrets
+config.yaml
+sentinelloop.yaml
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+hub_secrets.json
+agent_identity.json
+*.token
+
+# Docker
+docker-compose.override.yml
+
+# Editors and operating systems
+.idea/
+.vscode/
+.claude/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,75 @@
+# Ollama + SentinelLoop Hub on one server.
+#
+#   docker compose up -d
+#   docker compose exec hub sentinelloop hub --show-tokens
+#
+# Settings (environment or .env file):
+#   SENTINELLOOP_MODEL   chat model to download            (default qwen2.5-coder:14b)
+#   SENTINELLOOP_BIND    address to publish the Hub on     (default 127.0.0.1)
+#   SENTINELLOOP_TIER    standard or enterprise_hub        (default enterprise_hub)
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    # NVIDIA GPU: install the NVIDIA Container Toolkit, then remove the comment marks.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - {driver: nvidia, count: all, capabilities: [gpu]}
+
+  models:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama: {condition: service_healthy}
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull ${SENTINELLOOP_MODEL:-qwen2.5-coder:14b} && ollama pull nomic-embed-text"]
+    restart: "no"
+
+  hub:
+    build: .
+    image: sentinelloop-hub
+    restart: unless-stopped
+    depends_on:
+      models: {condition: service_completed_successfully}
+    command: ["hub", "--config", "/etc/sentinelloop/config.yaml", "--host", "0.0.0.0"]
+    ports:
+      # Published on this computer only. To accept agents from other machines, put an
+      # HTTPS proxy in front, or set SENTINELLOOP_BIND and configure hub.tls_cert.
+      - "${SENTINELLOOP_BIND:-127.0.0.1}:8787:8787"
+    environment:
+      SENTINELLOOP_ADMIN_TOKEN: ${SENTINELLOOP_ADMIN_TOKEN:-}
+      SENTINELLOOP_AGENT_TOKEN: ${SENTINELLOOP_AGENT_TOKEN:-}
+    configs:
+      - source: hub_config
+        target: /etc/sentinelloop/config.yaml
+    volumes:
+      - hub-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+configs:
+  hub_config:
+    content: |
+      tier: ${SENTINELLOOP_TIER:-enterprise_hub}
+      state_dir: /data/.sentinelloop
+      llm:
+        base_url: http://ollama:11434
+        model: ${SENTINELLOOP_MODEL:-qwen2.5-coder:14b}
+      online_intel:
+        cache_path: /data/.sentinelloop_intel.sqlite
+
+volumes:
+  ollama-models:
+  hub-data:
