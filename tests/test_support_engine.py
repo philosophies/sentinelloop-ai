@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -53,7 +54,7 @@ def test_playbook_matching(config: Config, complaint: str, os_family: str, expec
     assert match_playbook(config.playbooks, complaint, "", os_family) == expected
 
 
-@pytest.mark.parametrize("value", ["a;reboot", "a b", "$(x)", "`x`", "a|b", "-rf", "a'b", "", "../x", "a\nb"])
+@pytest.mark.parametrize("value", ["a;reboot", "a b", "$(x)", "`x`", "a|b", "-rf", "a'b", "", "../x", "a\nb", "a\n"])
 def test_parameters_cannot_add_shell_syntax(value: str) -> None:
     with pytest.raises(ValueError):
         fill("systemctl status {{service}}", {"service": value})
@@ -93,6 +94,20 @@ def test_second_occurrence_uses_memory_and_no_model(config: Config, tracker: Iss
     ticket = engine(config, tracker, analyzer).investigate(Ticket(complaint=COMPLAINT), FakeHost())
     assert len(requests) == 1
     assert ticket.proposal is not None and ticket.proposal.origin == "memory" and ticket.proposal.end_user_approvable
+
+
+def test_a_remembered_command_that_is_no_longer_vetted_needs_an_administrator(
+    config: Config, tracker: IssueTracker
+) -> None:
+    support = engine(config, tracker)
+    support.handle(Ticket(complaint=COMPLAINT), FakeHost(), auto_approve)
+    remediations = config.playbooks["linux_web_502_proxy"].remediations
+    remediations["restart_backend"] = replace(
+        remediations["restart_backend"], command="sudo -n systemctl reload {{backend}}"
+    )
+    ticket = support.investigate(Ticket(complaint=COMPLAINT), FakeHost())
+    assert ticket.proposal is not None and ticket.proposal.origin == "memory"
+    assert not ticket.proposal.end_user_approvable and ticket.view["button"] is None
 
 
 def test_a_remembered_fix_that_fails_is_forgotten(config: Config, tracker: IssueTracker) -> None:

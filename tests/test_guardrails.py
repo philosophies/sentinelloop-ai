@@ -3,7 +3,17 @@ from __future__ import annotations
 import pytest
 
 from sentinelloop.config import parse_config
-from sentinelloop.guardrails import ApprovalRequest, ConsoleApprover, Risk, blocked_reason, classify, refuse
+from sentinelloop.guardrails import (
+    Approval,
+    ApprovalRequest,
+    ConsoleApprover,
+    Risk,
+    auto_approve,
+    blocked_reason,
+    classify,
+    deny_all,
+    refuse,
+)
 from sentinelloop.support_engine import GENERIC_DIAGNOSTICS, fill
 
 
@@ -205,6 +215,78 @@ def test_extra_denylist_adds_to_the_builtin_one() -> None:
 def test_console_approval_defaults_to_no(answer: str, approved: bool) -> None:
     approver = ConsoleApprover(ask=lambda _: answer, show=lambda _: None)
     assert approver(ApprovalRequest("t", "d")).approved is approved
+
+
+def test_the_person_sees_exactly_what_they_approve() -> None:
+    shown: list[str] = []
+    asked: list[str] = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        return "y"
+
+    approval = ConsoleApprover("dana", ask=answer, show=shown.append)(
+        ApprovalRequest("Restart nginx", "systemctl restart nginx\nsecond line", "web-01", "Written by the AI")
+    )
+    text = "\n".join(shown)
+    assert text == (
+        "\nApproval needed: Restart nginx\n  Where: web-01\n  Note:  Written by the AI\n"
+        "    systemctl restart nginx\n    second line"
+    )
+    assert asked == ["Apply this change? [y/N] "]
+    assert approval.approved and approval.by == "dana"
+
+
+def test_automatic_answers_are_named_in_the_audit_log() -> None:
+    assert deny_all(ApprovalRequest("t", "d")) == Approval(False, "no approver")
+    assert auto_approve(ApprovalRequest("t", "d")) == Approval(True, "auto-remediate")
+
+
+def test_a_refusal_says_why_and_never_looks_like_success() -> None:
+    blocked = refuse("rm -rf /", "linux", "admin")
+    waiting = refuse("reboot", "linux")
+    locked = refuse("reboot", "linux", "admin", read_only=True)
+    assert blocked is not None and blocked.stderr == "Blocked: this command deletes a protected folder."
+    assert waiting is not None and waiting.stderr.startswith("Needs approval: this command `reboot` is not on")
+    assert locked is not None and locked.stderr == "Refused: this agent is in read-only mode."
+    for result, command in ((blocked, "rm -rf /"), (waiting, "reboot"), (locked, "reboot")):
+        assert result.command == command and result.exit_code == 126 and result.blocked and not result.ok
+
+
+def test_every_layer_uses_the_right_shell_and_your_own_denylist() -> None:
+    assert refuse("Get-Service", "windows") is None and refuse("Get-Service", "linux") is not None
+    assert refuse("systemctl status x", "linux") is None and refuse("systemctl status x", "windows") is not None
+    assert classify("uptime", "linux", ["UPTIME"]).risk is Risk.BLOCKED
+    assert classify("uptime", "linux", ["UPTIME"]).reason == "matches your extra_denylist"
+    assert refuse("uptime", "linux", "admin", ["uptime"]) is not None
+    assert classify("cat /etc/shadow").reason == "reads a sensitive file"
+    assert classify(" ").reason == "is empty" and classify("a\x00b").reason == "contains a null byte"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Remove-Item -Recurse C:\\Temp,C:\\Windows",
+        "Remove-Item -Recurse C:/Windows",
+        "Remove-Item -Recurse C:",
+        "Remove-Item -Recurse ~\\",
+        "RM.EXE -rf /",
+        "rm -rf /etc/*",
+        "rm -rf x /",
+        "dd",
+        "/bin/dd bs=1",
+        "powershell `\n -enc AAAA",
+    ],
+)
+def test_more_ways_to_destroy_things_are_blocked(command: str) -> None:
+    assert blocked_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command", ["find . -name x", "find /tmp/x -delete", "Remove-Item -Recurse C:\\Temp\\a", "rm -r a"]
+)
+def test_narrow_commands_can_still_be_approved(command: str) -> None:
+    assert blocked_reason(command) == ""
 
 
 def test_console_approval_treats_end_of_input_as_no() -> None:

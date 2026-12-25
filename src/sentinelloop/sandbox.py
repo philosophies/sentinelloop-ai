@@ -103,9 +103,11 @@ class EphemeralSandbox:
         passes: int = 3,
     ) -> SandboxResult:
         """Copy the project, change the copy, and require consecutive clean passes there."""
-        use_docker = self._config.backend == "docker" or (
-            self._config.backend == "auto" and bool(self._config.image) and docker_available()
-        )
+        use_docker = self._config.backend != "workspace"
+        if self._config.backend == "auto" and not (self._config.image and docker_available()):
+            # A workspace copy runs unapproved code with this user's permissions, so a person must choose it.
+            detail = "Set sandbox.image and start Docker to test changes before approval"
+            return SandboxResult("unavailable", "none", detail=detail)
         if use_docker and not self._config.image:
             return SandboxResult("unavailable", "docker", detail="Set sandbox.image to use the Docker sandbox")
         backend = "docker" if use_docker else "workspace"

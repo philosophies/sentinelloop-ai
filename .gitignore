@@ -43,3 +43,6 @@ docker-compose.override.yml
 .claude/
 .DS_Store
 Thumbs.db
+mutants/
+.hypothesis/
+proof/results/

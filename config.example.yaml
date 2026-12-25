@@ -51,7 +51,9 @@ sandbox:                                # enterprise_hub only
   # workspace  Runs checks on a copy in a temporary folder. Protects your files, but
   #            the changed code still runs on this machine with your permissions.
   # docker     Runs checks in a container with no network. Needs `image`.
-  # auto       docker if `image` is set and Docker is running, otherwise workspace.
+  #            On enterprise_hub it runs before you approve it, so `workspace` is used
+  #            only if you choose it here.
+  # auto       docker if `image` is set and Docker is running, otherwise no sandbox test.
   backend: auto
   image: ""                             # docker image holding your project's toolchain
   memory: 1g

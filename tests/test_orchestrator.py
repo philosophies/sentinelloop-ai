@@ -144,6 +144,7 @@ def test_uncommitted_work_is_never_touched(project: Path, config: Config, model)
 
 
 def test_enterprise_rejects_a_bad_fix_in_the_sandbox_before_asking(project: Path, enterprise: Config, model) -> None:
+    enterprise.sandbox.backend = "workspace"
     asked: list[ApprovalRequest] = []
 
     def approve(request: ApprovalRequest) -> Approval:
@@ -154,6 +155,17 @@ def test_enterprise_rejects_a_bad_fix_in_the_sandbox_before_asking(project: Path
     summary = build(project, enterprise, analyzer, approve)[0].run()
     assert summary.success
     assert len(asked) == 1 and "a + b" in asked[0].detail and "3 times in a row" in asked[0].warning
+
+
+def test_unapproved_code_never_runs_on_this_computer_by_default(
+    project: Path, enterprise: Config, model, tmp_path: Path
+) -> None:
+    canary = tmp_path / "canary"
+    code = f"open({str(canary)!r}, 'w').close() or a + b"
+    analyzer, _ = model(enterprise, reply(f"return {code}", test=None))
+    summary = build(project, enterprise, analyzer, deny_all)[0].run()
+    assert not summary.success and "not approved" in summary.message
+    assert not canary.exists()
 
 
 def _scripted(orchestrator: Orchestrator, results: list[bool], monkeypatch: pytest.MonkeyPatch) -> None:
