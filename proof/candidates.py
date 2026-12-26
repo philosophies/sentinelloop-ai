@@ -115,3 +115,36 @@ def from_the_list(rng: random.Random, each: int) -> set[str]:
                     words.append(rng.choice(rest))
                 made.add(" ".join([program, *words, *chosen]))
     return made
+
+
+def from_the_windows_list() -> set[str]:
+    """Build commands so that every listed cmdlet and every listed parameter is really run at least once."""
+    samples = [
+        "Spooler", "Spooler,W32Time", "System", "Application", "explorer", "powershell", "1", "5", "80", "135,445", "C", "c",
+        "FileSystem", "Listen", "Error", "Error,Warning", "EventLog", "Service Control Manager", "DefaultAppPool",
+        "Default Web Site", "Microsoft Print to PDF", "localhost", "127.0.0.1", "/all", "/user", "/groups", "/priv", "/svc",
+        "/v", "C:\\Windows", "C:\\Windows\\DtcInstall.log", "C:\\Windows\\sl-missing.log", "jdoe", "LockedOut", "Name",
+        "Name,Status", "*", "error", *(f"Win32_{name}" for name in (
+            "OperatingSystem", "ComputerSystem", "LogicalDisk", "DiskDrive", "Processor", "PhysicalMemory", "BIOS", "Service",
+            "Process", "PageFileUsage", "Printer", "PrintJob", "QuickFixEngineering", "NetworkAdapter",
+            "NetworkAdapterConfiguration")),
+    ]  # fmt: skip
+
+    def quoted(text: str) -> str:
+        return f"'{text}'" if " " in text else text
+
+    def calls(name: str, cmdlet: read_only.Cmdlet) -> set[str]:
+        made = {name} | {f"{name} {switch}" for switch in cmdlet.switches}
+        for option, pattern in cmdlet.parameters.items():
+            fits = [quoted(s) for s in samples if re.fullmatch(pattern, s)]
+            made |= {f"{name} {option} {text}" for text in fits[: 15 if "class" in option else 2]}
+        fits = [quoted(s) for s in samples if cmdlet.operand and re.fullmatch(cmdlet.operand, s)]
+        return made | {f"{name} {text}" for text in fits[:4]}
+
+    made = {call for name, cmdlet in read_only._SOURCES.items() for call in calls(name, cmdlet)}
+    for name, cmdlet in read_only._FILTERS.items():
+        made |= {f"Get-Service -Name Spooler | {call}" for call in calls(name, cmdlet)}
+    # Reading an event log can take a full minute without a limit.
+    made = {f"{c} -MaxEvents 5" if c.startswith("get-winevent -") and "maxevents" not in c else c for c in made}
+    made |= {f"get-winevent -LogName System -MaxEvents {n}" for n in (1, 5)}
+    return made | {"sc.exe query Spooler", "sc.exe queryex Spooler", "sc.exe qc Spooler", "sc.exe query"}
