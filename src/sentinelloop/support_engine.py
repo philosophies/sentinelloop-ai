@@ -134,11 +134,19 @@ def fill(template: str, params: dict[str, str]) -> str:
         text = params.get(match.group(1), "")
         if not text:
             raise ValueError(f"the playbook needs a value for `{match.group(1)}`")
-        if not _PARAM_VALUE.match(text):
+        if not _PARAM_VALUE.fullmatch(text):
             raise ValueError(f"`{match.group(1)}` has characters that are not allowed")
         return text
 
     return _PLACEHOLDER.sub(value, template)
+
+
+def _filled(template: str, params: dict[str, str]) -> str:
+    """Return the filled template, or an empty string if a value is missing or not allowed."""
+    try:
+        return fill(template, params)
+    except ValueError:
+        return ""
 
 
 def match_playbook(playbooks: dict[str, Playbook], complaint: str, symptom: str, os_family: str) -> str:
@@ -235,7 +243,8 @@ class SupportEngine:
                 known.fix.command,
                 "memory",
                 known.fix.remediation_id,
-                bool(vetted and vetted.end_user_approvable),
+                # The playbook may have changed since. Only the exact vetted command is safe for the person to approve.
+                bool(vetted and vetted.end_user_approvable and known.fix.command == _filled(vetted.command, params)),
             )
             self._note(ticket, f"Known issue {known.id}: offering the proven fix, no AI needed")
             return self._offer(ticket, playbook, "", replayer)

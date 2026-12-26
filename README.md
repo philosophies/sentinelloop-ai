@@ -100,14 +100,14 @@ Set `tier` in the config file.
 | --- | --- | --- |
 | Fault handling | One at a time | Up to `hub.max_parallel_jobs` computers at once |
 | Recall of past fixes | Exact match | Exact match, then similar meaning (local embeddings, or TF-IDF) |
-| Before asking for approval | Shows the change | Tries it on a copy first and needs three clean passes there |
+| Before asking for approval | Shows the change | Tries it on a copy first and needs three clean passes there. Code changes need `sandbox.image` and Docker for this. |
 | Screenshots and photos | Not used | Read by a local vision model, if `vision.enabled` is on |
 
 Embeddings need `ollama pull nomic-embed-text`. The sandbox can copy a code project or a Docker container. A fix that acts on the host itself, such as restarting a service, cannot be copied, and the approval screen says so.
 
 ## Safety
 
-- **Nothing changes without a yes.** Commands run without approval only if an allowlist proves they are read-only. `--auto-remediate` skips the question, but never the denylist.
+- **Nothing changes without a yes.** A command runs without approval only if the program and every one of its options are on a [short list](src/sentinelloop/read_only.py) of checks that change nothing. `--auto-remediate` skips the question, but never the denylist. We [try to break this rule](proof/RESULTS.md) with every change. The Linux list has been run for real. The Windows list has only been checked with PowerShell's parser, and the macOS list has not been run.
 - **Some commands never run**, whoever approves them: wiping disks, deleting system folders, bulk registry changes, clearing audit logs, turning off security tools, and running code from the internet. The Hub and each agent check this separately.
 - **People can press "Fix It Now" only for vetted playbook fixes** marked `end_user_approvable`. Commands written by the AI always need an admin on the Hub.
 - **Code fixes are reversible.** Each run works on an `auto-fix/run-<timestamp>` branch with one commit per fix. SentinelLoop stops if you have uncommitted work.
@@ -166,9 +166,9 @@ Files are kept in `.sentinelloop/`, which ignores itself in Git.
 
 | Tested for real | Tested only with stand-ins |
 | --- | --- |
-| Windows 11 with Python 3.13, Debian 12 with Python 3.10 and 3.11 | macOS |
+| Windows 11 with Python 3.13, Debian 12 with Python 3.10 and 3.11 | macOS (automated tests only) |
 | Bug fixing and support with Ollama and `qwen2.5-coder:14b` | LM Studio, embedding models, and vision models |
-| Linux agent on systemd repairing a real 502 error | Windows agent startup task |
+| Linux agent on systemd repairing a real 502 error | Windows agent startup task, and running the Windows read-only list |
 | Docker sandbox, Docker image, and headless browser checks | Full `docker compose up` with model download |
 | Public lookups against OSV, NVD, kernel.org, and endoflife.date | Physical phones and serial devices, SSH, and WinRM |
 

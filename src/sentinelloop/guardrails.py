@@ -3,8 +3,8 @@
 Three rules hold everywhere, on the Hub and again on each Agent:
 
 1. A command on the denylist never runs, whoever approves it.
-2. A command runs without approval only if it is *provably* read-only. The check is
-   an allowlist, so anything it does not recognise counts as state-changing.
+2. A command runs without approval only if `read_only` lists its program and every one
+   of its options. Anything not listed counts as state-changing.
 3. Everything else needs a named human approver, or an explicit --auto-remediate.
 
 The denylist is a safety net against mistakes and bad AI output. It is not a sandbox
@@ -17,11 +17,11 @@ import enum
 import ntpath
 import posixpath
 import re
-import shlex
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from sentinelloop.models import CommandResult
+from sentinelloop.read_only import why_not_read_only
 
 
 class Risk(str, enum.Enum):
@@ -175,7 +175,7 @@ def blocked_reason(command: str, extra_patterns: Iterable[str] = ()) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Read-only proof
+# Classification
 # ---------------------------------------------------------------------------
 
 _SENSITIVE_PATH = re.compile(
@@ -183,201 +183,6 @@ _SENSITIVE_PATH = re.compile(
     r"|\.aws\b|\.kube\b|\.docker[\\/]config|\.netrc|\.pgpass|credentials?\b|\\config\\(sam|security|system)\b"
     r"|ntds\.dit|hub_secrets|agent_identity|agent\.env|/proc/\S*environ|\benv:|_history\b|consolehost_history"
 )
-_LOOPBACK_URL = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(/[\w./?=&%~+-]*)?$")
-
-
-def _only_flags(allowed: str) -> Callable[[list[str]], bool]:
-    """Accept only clustered short flags drawn from `allowed`, and no positionals."""
-    return lambda args: all(re.fullmatch(rf"-[{allowed}]+", arg) for arg in args)
-
-
-def _without(*forbidden: str) -> Callable[[list[str]], bool]:
-    """Accept any arguments except the given flags (and their --flag=value forms)."""
-
-    def check(args: list[str]) -> bool:
-        for arg in args:
-            name = arg.split("=", 1)[0]
-            for flag in forbidden:
-                if name == flag or (len(flag) == 2 and re.match(rf"-\w*{flag[1]}", arg) and not arg.startswith("--")):
-                    return False
-        return True
-
-    return check
-
-
-def _subcommand(*allowed: str, bad_flags: tuple[str, ...] = ()) -> Callable[[list[str]], bool]:
-    def check(args: list[str]) -> bool:
-        words = [arg for arg in args if not arg.startswith("-")]
-        return bool(words) and words[0] in allowed and args[0] == words[0] and not set(args) & set(bad_flags)
-
-    return check
-
-
-def _curl_ok(args: list[str]) -> bool:
-    urls: list[str] = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg in {"-m", "--max-time", "--connect-timeout", "-w", "--write-out"}:
-            if arg in {"-w", "--write-out"} and index + 1 < len(args) and args[index + 1].startswith("@"):
-                return False
-            index += 1
-        elif arg == "-o":
-            index += 1
-            if index >= len(args) or args[index] != "/dev/null":
-                return False
-        elif not (re.fullmatch(r"-[fsSIikv]+", arg) or arg in {"--fail", "--silent", "--head", "--insecure"}):
-            urls.append(arg)
-        index += 1
-    return len(urls) == 1 and bool(_LOOPBACK_URL.match(urls[0]))
-
-
-def _ip_ok(args: list[str]) -> bool:
-    words = [arg for arg in args if not arg.startswith("-")]
-    objects = {"addr", "address", "a", "route", "r", "link", "neigh"}
-    return bool(words) and words[0] in objects and (len(words) == 1 or words[1] in {"show", "list"})
-
-
-def _anything(_args: list[str]) -> bool:
-    return True
-
-
-_POSIX_READ_ONLY: dict[str, Callable[[list[str]], bool]] = {
-    "uname": _anything, "uptime": _anything, "whoami": _anything, "id": _anything, "nproc": _anything,
-    "hostname": _only_flags("fsiIdA"), "date": lambda a: all(x.startswith("+") or x in {"-u", "-R"} for x in a),
-    "df": _anything, "du": _anything, "free": _anything, "ps": _anything, "pgrep": _anything,
-    "ss": _without("-K", "--kill", "-D", "--diag"), "netstat": _anything, "lsof": _anything,
-    "lsblk": _anything, "lscpu": _anything, "lsusb": _anything, "lspci": _anything, "lsmod": _anything,
-    "vmstat": _anything, "iostat": _anything, "cat": _anything, "head": _anything, "tail": _anything,
-    "grep": _without("-r", "-R", "--recursive", "--dereference-recursive", "-f", "--file"), "egrep": _without("-r", "-R", "--recursive", "--dereference-recursive", "-f", "--file"), "zgrep": _anything, "wc": _anything, "cut": _anything,
-    "tr": _anything, "ls": _anything, "stat": _anything, "true": _anything, "echo": _anything,
-    "sort": lambda a: _without("-o", "--output", "-T", "--compress-program")(a),
-    "uniq": lambda a: all(x.startswith("-") for x in a), "lpstat": _anything,
-    "dmesg": _without("-c", "-C", "-D", "-E", "-n", "--clear", "--read-clear", "--console-off", "--console-on",
-                      "--console-level"),
-    "systemctl": lambda a: _subcommand("status", "is-active", "is-failed", "is-enabled", "show", "list-units",
-                                       "list-unit-files", "list-timers", "cat")([x for x in a if x != "--no-pager"]),
-    "journalctl": lambda a: not any(re.match(r"--(vacuum|rotate|flush|sync|relinquish|smart|setup|update|cursor-file)",
-                                             x) for x in a),
-    "docker": _subcommand("ps", "logs", "top", "version", "images", "port"),
-    "ip": _ip_ok, "curl": _curl_ok, "nginx": lambda a: a in (["-t"], ["-v"], ["-V"]),
-    "adb": lambda a: a in (["devices"], ["devices", "-l"]) or (a[:1] == ["logcat"] and "-d" in a and "-f" not in a),
-    "sw_vers": _anything, "vm_stat": _anything,
-}  # fmt: skip
-
-_WINDOWS_READ_ONLY_EXE: dict[str, Callable[[list[str]], bool]] = {
-    "hostname": lambda a: not a,
-    "whoami": _anything,
-    "systeminfo": lambda a: not any(x.lower().startswith("/s") for x in a),
-    "tasklist": lambda a: not any(x.lower() == "/s" for x in a),
-    "netstat": _anything,
-    "ipconfig": lambda a: not a or [x.lower() for x in a] == ["/all"],
-    "sc.exe": lambda a: bool(a) and a[0].lower() in {"query", "queryex", "qc"},
-    "quser": lambda a: not a,
-    "echo": _anything,
-}
-
-_PS_READ_ONLY = re.compile(
-    r"(?i)^(get-(?!credential|clipboard|secret|gpp|psreadline|variable)\w+|select-object|select-string|sort-object"
-    r"|where-object|measure-object|group-object|format-(table|list|wide)|out-string|convertto-(json|csv)"
-    r"|test-(path|netconnection|connection|computersecurechannel|wsman))$"
-)
-_PS_SCRIPT_BLOCK = re.compile(
-    r"^\s*\$_\.\w+\s+-\w+\s+('[^'$`]*'|\d+|\$true|\$false)"
-    r"(\s+-(and|or)\s+\$_\.\w+\s+-\w+\s+('[^'$`]*'|\d+|\$true|\$false))*\s*$",
-    re.IGNORECASE,
-)
-_PS_NETWORK = re.compile(r"(?i)^(test-(netconnection|connection|wsman)|resolve-dnsname)$")
-
-
-def _split_pipeline(command: str) -> list[str] | None:
-    """Split on unquoted single pipes. Return None if `||` appears."""
-    parts, current, quote, depth = [], "", "", 0
-    index = 0
-    while index < len(command):
-        char = command[index]
-        if quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-        elif char == "|" and depth == 0:
-            if command[index + 1 : index + 2] == "|":
-                return None
-            parts.append(current)
-            current = ""
-            index += 1
-            continue
-        current += char
-        index += 1
-    if quote or depth:
-        return None
-    parts.append(current)
-    return [part.strip() for part in parts]
-
-
-def _posix_read_only(command: str) -> str:
-    text = re.sub(r"\s2>(&1|\s?/dev/null)(?=\s|$)", " ", command.strip())
-    if re.search(r"[;&`<>\n\r$(){}\\]", text):
-        return "uses shell features that cannot be proven read-only"
-    if re.search(r"[*?\[]", text):
-        return "uses wildcards, which could match private files"
-    segments = _split_pipeline(text)
-    if not segments:
-        return "uses shell features that cannot be proven read-only"
-    for segment in segments:
-        try:
-            tokens = shlex.split(segment)
-        except ValueError:
-            return "has unbalanced quotes"
-        if tokens[:2] == ["sudo", "-n"]:
-            tokens = tokens[2:]
-        if not tokens:
-            return "has an empty pipeline step"
-        check = _POSIX_READ_ONLY.get(tokens[0])
-        if check is None:
-            return f"`{tokens[0]}` is not on the read-only list"
-        if not check(tokens[1:]):
-            return f"`{tokens[0]}` has arguments that may change something"
-    return ""
-
-
-def _powershell_read_only(command: str) -> str:
-    text = command.strip()
-    if "\\\\" in text:
-        return "reaches a network share"
-    if re.search(r"(?i)-(recurse|include|filter)\b", text) and re.search(r"(?i)get-content|select-string", text):
-        return "searches the contents of many files"
-    blocks = re.findall(r"\{([^{}]*)\}", text)
-    outside = re.sub(r"\{[^{}]*\}", "{}", text)
-    if re.search(r"[;&`<>\n\r()=@]", outside) or re.search(r"\$(?!true\b|false\b|null\b)", outside, re.IGNORECASE):
-        return "uses shell features that cannot be proven read-only"
-    if any(not _PS_SCRIPT_BLOCK.match(block) for block in blocks):
-        return "has a script block that cannot be proven read-only"
-    segments = _split_pipeline(text)
-    if not segments:
-        return "uses shell features that cannot be proven read-only"
-    for segment in segments:
-        words = segment.split()
-        if not words:
-            return "has an empty pipeline step"
-        name = words[0]
-        if "{" in segment and name.lower() != "where-object":
-            return "has a script block that cannot be proven read-only"
-        remote = re.search(r"(?i)-(computername|cimsession|session|server)\b[\s:]+(\S+)", segment)
-        if remote and remote.group(2).strip("\"'").lower() not in {"localhost", "127.0.0.1", "."}:
-            return "contacts another computer"
-        if _PS_NETWORK.match(name) and not remote:
-            return "contacts another computer"
-        if _PS_READ_ONLY.match(name):
-            continue
-        check = _WINDOWS_READ_ONLY_EXE.get(name.lower())
-        if check is None or not check(words[1:]):
-            return f"`{name}` is not on the read-only list"
-    return ""
 
 
 def classify(command: str, os_family: str = "linux", extra_patterns: Iterable[str] = ()) -> Verdict:
@@ -388,8 +193,7 @@ def classify(command: str, os_family: str = "linux", extra_patterns: Iterable[st
         return Verdict(Risk.BLOCKED, reason)
     if _SENSITIVE_PATH.search(command):
         return Verdict(Risk.STATE_CHANGING, "reads a sensitive file")
-    prover = _powershell_read_only if os_family == "windows" else _posix_read_only
-    if reason := prover(command):
+    if reason := why_not_read_only(command, os_family):
         return Verdict(Risk.STATE_CHANGING, reason)
     return Verdict(Risk.READ_ONLY)
 
