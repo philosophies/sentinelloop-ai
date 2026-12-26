@@ -12,6 +12,8 @@ from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import yaml
 
+from sentinelloop.watch.catalog import SERVICES
+
 DEFAULT_CONFIG_NAMES = ("sentinelloop.yaml", "config.yaml")
 MIN_CLEAN_PASSES = 3
 
@@ -55,6 +57,13 @@ class IntelConfig:
 
 
 @dataclass
+class WatchConfig:
+    enabled: bool = False
+    collect_apps: bool = False
+    services: list[str] = field(default_factory=list)
+
+
+@dataclass
 class StabilityConfig:
     required_clean_passes: int = MIN_CLEAN_PASSES
     pass_interval_seconds: float = 5
@@ -93,6 +102,7 @@ class AgentConfig:
     hub_url: str = ""
     telemetry_interval_seconds: float = 30
     read_only: bool = False
+    share_app_list: bool = True
 
 
 @dataclass
@@ -195,6 +205,7 @@ class Config:
     embeddings: EmbeddingConfig = field(default_factory=EmbeddingConfig)
     vision: VisionConfig = field(default_factory=VisionConfig)
     online_intel: IntelConfig = field(default_factory=IntelConfig)
+    watch: WatchConfig = field(default_factory=WatchConfig)
     stability: StabilityConfig = field(default_factory=StabilityConfig)
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     guardrails: GuardrailConfig = field(default_factory=GuardrailConfig)
@@ -319,6 +330,9 @@ def parse_config(data: dict[str, Any]) -> Config:
     config.stability.required_clean_passes = max(MIN_CLEAN_PASSES, config.stability.required_clean_passes)
     for pattern in config.guardrails.extra_denylist:
         _check_pattern(pattern, "guardrails.extra_denylist")
+    for service in config.watch.services:
+        if service not in SERVICES:
+            raise ConfigError(f"watch.services: {service!r} is not one of {', '.join(sorted(SERVICES))}")
     for name, playbook in config.playbooks.items():
         for pattern in [r.match for r in playbook.rules] + [
             p for c in playbook.health_checks for p in (c.expect, c.reject)

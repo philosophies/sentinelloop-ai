@@ -92,6 +92,31 @@ On Linux the agent has no root access. `--allow-restart` lets it restart only th
 
 **3. Give people their help link.** Copy it from **Computers** in the dashboard. The link tells the Hub which computer the person is using. Requests without a valid link go to your team and never run anything.
 
+## News and outage alerts
+
+The Hub can warn you when a bad Windows update, an outage, or a security hole under attack affects a computer it protects. It is off until you turn it on:
+
+```yaml
+watch:
+  enabled: true
+  collect_apps: true         # ask agents once a day for installed apps and the Windows build
+  services: [github, slack]  # also watch these, even if no computer has their app
+```
+
+| Source | What it warns about | Read |
+| --- | --- | --- |
+| Microsoft's Windows release health pages | Updates with known issues, matched to the exact Windows build | Every 4 hours |
+| CISA's list of exploited vulnerabilities | Security holes added in the last 30 days, compared with every installed app | Every 4 hours |
+| Status pages of 16 services, such as Slack, Google Workspace, GitHub, and Azure | Open incidents | Every 5 minutes |
+
+Alerts appear on the dashboard under **News & outages**, with the computers to check and a link to the notice. A ticket also says so if the person's computer depends on a service that is down.
+
+- **It only warns.** It cannot run, suggest, or approve a command.
+- **It says when it cannot see.** A source that stops answering is shown as failing. The dashboard lists every installed app and says which have no status feed.
+- **It cannot tell if your version is safe** from a security hole. It tells you which computers to check.
+- **Matching goes by name.** About 50 common apps have exact patterns. For the rest, the vendor and product must agree, so an app that CISA names differently can be missed.
+- **It misses some things.** Vendors often post late. Outages of Microsoft 365, Teams, and Zoom are not covered. On Windows, apps that a person installed only for themselves appear while that person is signed in. Flatpak apps installed for one person, and programs copied without an installer, are not listed.
+
 ## Tiers
 
 Set `tier` in the config file.
@@ -118,11 +143,13 @@ The denylist guards against mistakes. It is not a security boundary. Read [SECUR
 
 ## Privacy
 
-Agents report processor, memory, and disk use, uptime, computer name, and operating system. On request they also send recent system errors. They never collect keystrokes, screens, file contents, or browsing history. They work without prompting the person at the computer, so tell your staff before you install them.
+Agents report processor, memory, and disk use, uptime, computer name, and operating system. On request they also send recent system errors. If you turn on `watch.collect_apps`, they send the names, versions, and publishers of installed apps, and the Windows build, once a day. The list stays on the Hub. Set `agent.share_app_list: false` on a computer to refuse. Agents never collect keystrokes, screens, file contents, or browsing history. They work without prompting the person at the computer, so tell your staff before you install them.
 
 Passwords, tokens, and keys are removed from logs before they are saved or shown to the model.
 
 Online lookups are off by default. With `online_intel.enabled: true`, SentinelLoop asks [OSV](https://osv.dev), NVD, kernel.org, and endoflife.date about public package versions, product names, and OS releases. It cancels any lookup that contains something like a host name, address, path, or user name. List internal package names under `private_packages`.
+
+News alerts are separate, and also off by default. The Hub reads every source on its fixed list, whether or not you use the product, so the sites cannot tell which apps you have. They do see your internet address.
 
 ## Configuration
 

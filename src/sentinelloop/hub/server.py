@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -40,11 +40,13 @@ from sentinelloop.privacy import redact_secrets
 from sentinelloop.support_engine import SandboxReplayer, SupportEngine, Ticket
 from sentinelloop.triage import SYMPTOMS, clean_note
 from sentinelloop.ux_formatter import UserState, format_end_user
+from sentinelloop.watch.monitor import NewsWatch
 
 log = logging.getLogger("sentinelloop.hub")
 STATIC = Path(__file__).parent / "static"
 APPROVAL_TIMEOUT_SECONDS = 3600
 MAX_TICKETS_IN_MEMORY = 1000
+WATCH_TICK = 30.0
 _IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"RIFF")
 _SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -140,6 +142,11 @@ class RunBody(BaseModel):
     project: str = Field(max_length=64)
 
 
+class DismissBody(BaseModel):
+    id: str = Field(max_length=200)
+    dismissed: bool = True
+
+
 class DecisionBody(BaseModel):
     approve: bool
 
@@ -210,6 +217,7 @@ class Hub:
         *,
         analyzer: Analyzer | None = None,
         intel: IntelLookup | None = None,
+        news: NewsWatch | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.config = config
@@ -217,6 +225,7 @@ class Hub:
         self.tracker = tracker
         self.analyzer = analyzer
         self.intel = intel
+        self.news = news or NewsWatch(config.watch, state_dir / "hub")
         self.audit = AuditLog(state_dir)
         parallel = config.capabilities.parallel_fleet
         self.registry = AgentRegistry(
@@ -227,6 +236,7 @@ class Hub:
             tracker,
             analyzer=analyzer,
             intel=intel,
+            news=self.news,
             audit=self.audit,
             on_update=self._ticket_changed,
             sleep=sleep,
@@ -294,6 +304,32 @@ class Hub:
             yield queue
         finally:
             self._watchers.discard(queue)
+
+    async def watch_news(self) -> None:
+        """Read the news and ask agents for their app lists, for as long as the Hub runs."""
+        while self.news.enabled:
+            try:
+                changed = await asyncio.to_thread(self.news.refresh)
+                due = [a for a in self.registry.agents() if a.online and self.news.wants_apps_from(a.id)]
+                gate = asyncio.Semaphore(self.config.hub.max_parallel_jobs)
+                answers = await asyncio.gather(*(self._ask_for_apps(a.id, a.os_family, gate) for a in due))
+                for alert in await asyncio.to_thread(self.news.new_alerts):
+                    self.audit.write("watch_alert", alert=alert.id, computers=len(alert.computers))
+                if changed or any(answers):
+                    self.notify("watch")
+            except Exception:
+                log.exception("The news watch had a problem and will try again")
+            await asyncio.sleep(WATCH_TICK)
+
+    async def _ask_for_apps(self, agent_id: str, os_family: str, gate: asyncio.Semaphore) -> bool:
+        async with gate:
+            try:
+                data = await self.registry.request(agent_id, "inventory", {}, timeout=90)
+            except (RemoteError, TimeoutError) as exc:
+                log.warning("%s did not send its app list: %s", agent_id, exc)
+                return False
+        await asyncio.to_thread(self.news.record_apps, agent_id, os_family, data)
+        return True
 
     def close(self) -> None:
         for run in self.runs.values():
@@ -448,7 +484,9 @@ def create_app(hub: Hub) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         hub.loop = asyncio.get_running_loop()
+        watching = asyncio.create_task(hub.watch_news())
         yield
+        watching.cancel()
         hub.close()
 
     app = FastAPI(title="SentinelLoop Hub", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
@@ -587,6 +625,7 @@ def create_app(hub: Hub) -> FastAPI:
             "agents_total": len(agents),
             "tickets_open": sum(t.status != "resolved" for t in tickets),
             "tickets_waiting": sum(t.status == "awaiting_approval" for t in tickets),
+            "alerts": hub.news.open_count(),
             "known_fixes": sum(c.status == "resolved" for c in cards),
             "projects": sorted(config.hub_projects),
             "playbooks": {
@@ -621,6 +660,7 @@ def create_app(hub: Hub) -> FastAPI:
             hub.registry.forget(agent_id)
         except RemoteError as exc:
             raise HTTPException(409, str(exc)) from exc
+        hub.news.forget(agent_id)
         hub.audit.write("agent_removed", agent=agent_id, by=by)
         hub.notify("agents")
 
@@ -734,6 +774,23 @@ def create_app(hub: Hub) -> FastAPI:
         logs = hub.tracker.logs(card.id)
         latest = logs[-1].read_text(encoding="utf-8")[-20_000:] if logs else ""
         return {**card.to_dict(), "latest_log": latest}
+
+    @app.get("/api/watch")
+    async def watch(_: Admin) -> dict[str, Any]:
+        return await asyncio.to_thread(hub.news.view, [a.id for a in hub.registry.agents()])
+
+    @app.get("/api/watch/apps")
+    async def watch_apps(_: Admin, search: Annotated[str, Query(max_length=120)] = "") -> dict[str, Any]:
+        return await asyncio.to_thread(hub.news.apps, search)
+
+    @app.post("/api/watch/dismiss", status_code=204)
+    async def dismiss_alert(body: DismissBody, by: Admin) -> None:
+        try:
+            hub.news.dismiss(body.id, body.dismissed)
+        except KeyError as exc:
+            raise HTTPException(404, "No such alert") from exc
+        hub.audit.write("watch_dismissed" if body.dismissed else "watch_restored", alert=body.id, by=by)
+        hub.notify("watch")
 
     @app.get("/api/audit")
     async def audit(_: Admin) -> list[dict[str, Any]]:

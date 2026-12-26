@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const TABS = [
   ["tickets", "Tickets"],
   ["agents", "Computers"],
+  ["watch", "News & outages"],
   ["issues", "Issue History & Known Fixes"],
   ["runs", "Bug search"],
   ["audit", "Activity"],
@@ -224,6 +225,81 @@ async function agentsView() {
     results);
 }
 
+// ---- news and outages -----------------------------------------------------------
+
+const KINDS = { windows: "Windows update", outage: "Outage", exploited: "Security" };
+function alertCard(a) {
+  const loud = !a.dismissed && !a.old && (a.status === "major" || a.status === "critical");
+  const names = a.computers.map((c) => el("li", {}, el("strong", {}, c.id), c.detail ? `: ${c.detail}` : ""));
+  return el("article", { class: "panel stack" },
+    el("div", { class: "row spread" }, el("h3", {}, a.title),
+      el("span", { class: `badge ${loud ? "bad" : a.status.startsWith("resolved") ? "good" : "warn"}` }, `${KINDS[a.kind]}: ${a.status}`)),
+    el("p", { class: "small muted" }, `${a.subject}${a.since ? `, since ${a.since.replace("T", " ")}` : ""}${a.old ? ". This source has not answered lately, so this may be over." : ""}`),
+    el("p", {}, a.advice),
+    names.length > 3 ? el("details", {}, el("summary", {}, `${names.length} computers to check for “${a.title}”`), el("ul", {}, names))
+      : names.length ? el("ul", {}, names)
+      : el("p", { class: "small muted" }, "No computer has its app, but the service is on your list."),
+    el("div", { class: "row" },
+      a.url.startsWith("https://") ? el("a", { class: "button", href: a.url, target: "_blank", rel: "noopener noreferrer" }, "Read the notice") : null,
+      action(a.dismissed ? "Show again" : "Dismiss", () => post("/watch/dismiss", { id: a.id, dismissed: !a.dismissed }).then(draw))));
+}
+
+let appsBox = null;
+function appsPanel() {
+  // Kept between redraws, so a live update never wipes the search.
+  if (appsBox) return appsBox;
+  const search = el("input", { type: "search", maxlength: "120", placeholder: "Search by name", "aria-label": "Search apps" });
+  const count = el("p", { class: "small muted", role: "status" });
+  const rows = el("tbody", {});
+  let latest = 0;
+  const refresh = async () => {
+    const mine = ++latest;
+    const list = await api(`/watch/apps?search=${encodeURIComponent(search.value)}`);
+    if (mine !== latest) return; // A newer search has started.
+    const more = list.found > list.apps.length ? `, showing the ${list.apps.length} most common` : "";
+    count.textContent = search.value.trim() ? `${list.found} of ${list.total} apps match${more}.` : `${list.total} apps${more}.`;
+    rows.replaceChildren(...list.apps.map((a) => el("tr", {}, el("td", {}, a.name), el("td", { class: "num" }, String(a.on)),
+      el("td", {}, a.service ? `Yes, ${a.service}` : "No status feed"))));
+  };
+  let typing = 0;
+  search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => attempt(null, refresh), 250); });
+  appsBox = el("details", { class: "panel", ontoggle: (e) => e.currentTarget.open && attempt(null, refresh) },
+    el("summary", {}, "All installed apps"),
+    el("div", { class: "stack" },
+      el("p", { class: "small muted" }, "Every app is compared with the list of security holes under attack. Outages can be watched only where the provider has a status feed."),
+      search, count,
+      el("div", { class: "scroll" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["App", "Computers", "Outages watched"].map((h) => el("th", { scope: "col" }, h)))), rows))));
+  return appsBox;
+}
+
+async function watchView() {
+  const w = await api("/watch");
+  if (!w.enabled) {
+    return el("section", { class: "panel stack" }, el("h2", {}, "News and outages"),
+      el("p", {}, "This is off. Set ", el("code", {}, "watch.enabled: true"), " in the Hub's config to be warned about bad Windows updates, outages, and security holes under attack."),
+      el("p", { class: "muted" }, "It only warns. It never changes a computer."));
+  }
+  const open = w.alerts.filter((a) => !a.dismissed);
+  const hidden = w.alerts.filter((a) => a.dismissed);
+  const failing = w.sources.filter((s) => s.error);
+  const waiting = w.sources.some((s) => !s.worked && !s.error);
+  const table = (heads, rows) => el("div", { class: "scroll" }, el("table", {},
+    el("thead", {}, el("tr", {}, heads.map((h) => el("th", { scope: "col" }, h)))), el("tbody", {}, rows)));
+  const quiet = waiting ? "Reading the sources for the first time." : failing.length ? "No alerts from the sources that answered." : "Nothing affects your computers right now.";
+  return el("section", { class: "stack" },
+    failing.length ? el("p", { class: "error" }, `${failing.length} of ${w.sources.length} sources could not be read, so an alert may be missing. See the list of sources below.`) : null,
+    w.collects_apps ? null : el("p", { class: "panel" }, "App lists are off, so only the services you listed are watched. Set ", el("code", {}, "watch.collect_apps: true"), " to match news to your computers."),
+    w.computers_without_apps.length ? el("p", { class: "small muted" }, `No app list yet from: ${w.computers_without_apps.join(", ")}. An older agent needs an update to send one.`) : null,
+    open.length ? open.map(alertCard) : el("p", { class: "panel" }, quiet),
+    hidden.length ? el("details", {}, el("summary", {}, "Dismissed alerts"), el("div", { class: "stack" }, hidden.map(alertCard))) : null,
+    w.collects_apps ? appsPanel() : null,
+    el("details", { class: "panel", open: failing.length > 0 }, el("summary", {}, "Sources"),
+      table(["Source", "Last read", "Problem"], w.sources.map((s) => el("tr", {},
+        el("td", {}, el("a", { href: s.page, target: "_blank", rel: "noopener noreferrer" }, s.name)),
+        el("td", {}, s.worked ? when(s.worked * 1000) : "Not yet"), el("td", {}, s.error || "None"))))));
+}
+
 // ---- known fixes ----------------------------------------------------------------
 
 async function issuesView() {
@@ -281,7 +357,7 @@ async function auditView() {
 
 // ---- shell ----------------------------------------------------------------------
 
-const VIEWS = { tickets: ticketsView, agents: agentsView, issues: issuesView, runs: runsView, audit: auditView };
+const VIEWS = { tickets: ticketsView, agents: agentsView, watch: watchView, issues: issuesView, runs: runsView, audit: auditView };
 
 async function draw() {
   const turn = ++drawing;
@@ -289,12 +365,13 @@ async function draw() {
   const view = await VIEWS[state.tab]();
   if (turn !== drawing) return; // A newer redraw has started.
   const o = state.overview;
-  byId("facts").replaceChildren(
+  byId("facts").replaceChildren(...[
     el("span", {}, el("strong", {}, `${o.agents_online} of ${o.agents_total}`), " computers online"),
     el("span", {}, el("strong", {}, String(o.tickets_waiting)), " waiting for approval"),
     el("span", {}, el("strong", {}, String(o.tickets_open)), " open tickets"),
     el("span", {}, el("strong", {}, String(o.known_fixes)), " known fixes"),
-    el("span", {}, o.ai_problem ? "Local AI is off, using playbook rules" : `Local AI: ${o.model}`));
+    o.alerts ? el("span", {}, el("strong", {}, String(o.alerts)), ` news alert${o.alerts === 1 ? "" : "s"}`) : null,
+    el("span", {}, o.ai_problem ? "Local AI is off, using playbook rules" : `Local AI: ${o.model}`)].filter(Boolean));
   const open = [...byId("view").querySelectorAll("details[open] > summary")].map((s) => s.textContent);
   byId("view").replaceChildren(view);
   for (const summary of view.querySelectorAll("details > summary")) {
@@ -320,7 +397,7 @@ function listen() {
   mine.onopen = () => mine.send(JSON.stringify({ token: state.token }));
   mine.onmessage = (event) => {
     const { topic } = JSON.parse(event.data);
-    const wanted = { tickets: ["tickets"], agents: ["agents"], runs: ["runs"] }[topic];
+    const wanted = { tickets: ["tickets"], agents: ["agents"], runs: ["runs"], watch: ["watch"] }[topic];
     if (!wanted?.includes(state.tab)) return;
     clearTimeout(pending);
     pending = setTimeout(redraw, 300);
