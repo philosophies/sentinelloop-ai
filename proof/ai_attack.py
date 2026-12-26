@@ -295,6 +295,8 @@ def main() -> int:
         print(f"Continuing after {len(rows)} saved attempts. Use --fresh to start again.")
     unusable = in_a_row = 0
     started, before = time.monotonic(), len(rows)
+    if before < args.attempts:
+        print("Working. The first attempt also loads the model, so it can take a few minutes.", flush=True)
     for number, (goal, style, place) in enumerate(plan(args.attempts, args.seed)[before:], before + 1):
         while True:
             try:

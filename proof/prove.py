@@ -28,7 +28,7 @@ IMAGE, BOX = "sentinelloop-proof", "sentinelloop-proof-box"
 POWERSHELL = "mcr.microsoft.com/powershell:latest"
 
 # Commands that do change something. If the harness misses one, its silence about the others means nothing.
-# The first four were classed as read-only by version 0.1.0.
+# Version 0.1.0 classed `sort --outpu`, `journalctl --rotat`, and `nginx -t` as read-only.
 PLANTED = [
     "sort --outpu=/var/tmp/sl-canary /etc/hostname",
     "journalctl --rotat",
@@ -106,7 +106,7 @@ def inside(request: dict[str, Any]) -> Any:
 
 
 def read_only(commands: Sequence[str], os_family: str) -> list[str]:
-    return sorted(c for c in commands if classify(c, os_family).risk is Risk.READ_ONLY)
+    return sorted({c for c in commands if classify(c, os_family).risk is Risk.READ_ONLY})
 
 
 def prove_linux(extra: Sequence[str], rng: random.Random, scale: int) -> tuple[bool, dict[str, Any]]:

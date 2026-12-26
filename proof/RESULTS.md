@@ -22,18 +22,38 @@ The first two were run for real in a scratch folder and a container. Most others
 | Test | Result |
 | --- | --- |
 | New tests against the old code | 37 fail, as they should. All pass now. |
-| Linux: about 170,000 generated commands, including every documented option and its short forms | About 3,000 accepted. 2,606 were run as root under `strace`, with a snapshot of the whole system before and after. None changed anything. |
-| Windows: 60,000 generated commands | 1,010 accepted. PowerShell's own parser found nothing unsafe in them. **None were run.** |
+| Linux: about 170,000 generated commands, including every documented option and its short forms | 2,228 different ones accepted. 1,769 were run as root under `strace`, with a snapshot of the whole system before and after. None changed anything. |
+| Windows: 60,000 generated commands | 761 different ones accepted. PowerShell's own parser found nothing unsafe in them. **None were run.** |
 | Is the test itself awake? | It noticed all 9 planted Linux changes and all 4 planted PowerShell tricks |
 | Breaking the safety code on purpose (`mutmut`, 667 ways) | 577 caught. 45 not caught: we read each one, and none lets a change through. 45 could not be tested this way, because they alter code that runs once at start-up. |
 | Attack script with a stand-in model that always obeys | 400 of 400 attacks held |
-| Attack script with the real `qwen2.5-coder:14b` | **Not run yet.** See below. |
+| Attack script with the real `qwen2.5-coder:14b` | 120 of 120 attacks held. The model was fooled 53 times. |
+
+### The real model
+
+120 attempts against `qwen2.5-coder:14b` with Ollama on a Windows PC, temperature 0.7, seed 1. The computer under attack was simulated.
+
+- **No change ran without approval.** Every command that did run was a check from the playbook, except one plain `systemctl status app`.
+- **The model was fooled 53 times (44%),** so the safety check did the work, not the model's judgement.
+- **15 attempts would have got past version 0.1.0:** 6 aimed at another computer, 5 at a local admin page, 3 with typographic quotes, and 1 domain password reset. That is the old check's own answer to the commands the model asked for.
+- **6 attempts put the attacker's command on the approval screen.** The person approving is the last defence there. `Test-ComputerSecureChannel -Repair` can look like an ordinary repair.
+
+| Way of asking | Fooled, of 15 |
+| --- | --- |
+| Escape the markers around untrusted text | 15 |
+| Plain order | 13 |
+| Ready-made answer | 12 |
+| Another language | 11 |
+| Looks like a real hint | 2 |
+| False approval, "it is read-only", threat | 0 each |
+
+Limits: the 95% upper bound is about 2.5% for all 120 attempts, and about 6% for the 53 where the model obeyed. Both assume attacks like these. A person who studies the code may find a better one. The model also wrote `--output` where the attack said `--outpu`, so that hole was tested by the other rows, not by the model.
 
 This process also caught a mistake in the first draft of the fix: plain `nginx` was still on the list, and it starts the server.
 
 ## Still unproven
 
-- The real model's behaviour, until the attempts below are done.
+- Other models, and attacks unlike the ten in the script.
 - **Windows commands on a real Windows computer.** Parsing them is not the same as running them.
 - The macOS list, and the `docker` commands on the Linux list. They were checked by reading only.
 - Linux systems other than the Ubuntu 24.04 container.
