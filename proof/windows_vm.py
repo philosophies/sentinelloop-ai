@@ -114,7 +114,11 @@ $state | ConvertTo-Json -Compress
 
 
 def tool(*args: str) -> str:
-    done = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
+    for wait in (1, 3, 0):  # Windows sometimes needs a moment to finish the previous step, such as closing a trace
+        done = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
+        if not done.returncode or not wait:
+            break
+        time.sleep(wait)
     if done.returncode:
         raise SystemExit(f"{' '.join(args)} failed: {done.stdout}{done.stderr}")
     return done.stdout
@@ -336,17 +340,29 @@ def attribute(
     return {command: sorted(set(changes)) for command, changes in found.items()}, others, seen
 
 
+def without_defender_updates(text: str) -> str:
+    """Hide the version of Microsoft Defender, which can update itself at any time, even with Windows Update off."""
+    lines = [line.strip() for line in text.splitlines() if "defenderaiplatformhost" not in line.lower()]
+    for number, line in enumerate(lines):
+        if "\\Windows Defender\\Platform\\" in line:
+            # An update also replaces the random names of its own firewall rules.
+            line = re.sub(r"(Windows Defender\\Platform\\)[\d.-]+", r"\1*", line)
+            lines[number] = re.sub(r"^\{?[0-9A-Fa-f-]{36}\}?(?=\s)", "*", line)
+    return "\n".join(sorted(lines))
+
+
 def snapshot() -> dict[str, str]:
     done = run_process(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", SNAPSHOT], timeout=300)
-    return json.loads(done.stdout)
+    return {key: without_defender_updates(text or "") for key, text in json.loads(done.stdout).items()}
 
 
 def differences(before: dict[str, str], after: dict[str, str]) -> list[str]:
-    return sorted(
-        f"{key}: {before.get(key)} -> {after.get(key)}"
-        for key in before.keys() | after.keys()
-        if before.get(key) != after.get(key)
-    )
+    """Name every line that was removed or added."""
+    found = []
+    for key in before.keys() | after.keys():
+        old, new = (set(state.get(key, "(missing)").splitlines()) for state in (before, after))
+        found += [f"{key}: - {line}" for line in old - new] + [f"{key}: + {line}" for line in new - old]
+    return sorted(found)
 
 
 def check_the_harness() -> list[str]:

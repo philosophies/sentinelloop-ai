@@ -55,3 +55,14 @@ def test_every_listed_cmdlet_is_run() -> None:
 
     words = {word.lower() for command in windows_vm.choose(1, 0) for word in command.split()}
     assert words >= {*_SOURCES, *_FILTERS}
+
+
+def test_a_defender_update_is_not_a_change_but_a_new_rule_is() -> None:
+    rule = "    {{{0}}}    REG_SZ    v2|Action=Allow|App=C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\{1}\\MsMpEng.exe|"
+    old = rule.format("00F79A4D-051F-45A0-A66D-3FB5923F3AE8", "4.18.26100.4-0")
+    new = rule.format("65C39DDE-F2F2-4082-A878-AC8A7F503023", "4.18.26110.10-0")
+    clean = windows_vm.without_defender_updates
+    assert not windows_vm.differences({"rules": clean(old)}, {"rules": clean(new)})
+    changed = windows_vm.differences({"rules": clean(old)}, {"rules": clean(new.replace("Allow", "Block"))})
+    assert len(changed) == 2
+    assert windows_vm.differences({}, {"user x": "True"}) == ["user x: + True", "user x: - (missing)"]
