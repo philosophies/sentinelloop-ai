@@ -23,6 +23,7 @@ from sentinelloop.config import WatchConfig
 from sentinelloop.inventory import clean_inventory
 from sentinelloop.models import atomic_write
 from sentinelloop.watch.catalog import PRODUCTS, SERVICES, products_on
+from sentinelloop.watch.names import App, NoticeName
 from sentinelloop.watch.sources import SOURCES, Notice, Source, SourceError, read
 
 log = logging.getLogger("sentinelloop.watch")
@@ -30,7 +31,7 @@ INVENTORY_EVERY = 24 * 3600.0
 INVENTORY_RETRY = 3600.0
 SOURCE_RETRY = 15 * 60.0
 OUTAGE_IS_OLD = 3600.0
-TOP_APPS = 50
+APPS_SHOWN = 200
 
 
 @dataclass
@@ -80,6 +81,7 @@ class NewsWatch:
         self._notices: dict[str, list[Notice]] = {}
         self._apps: dict[str, dict[str, Any]] = {}
         self._products: dict[str, dict[str, str]] = {}
+        self._matches: dict[str, list[dict[str, str]]] | None = None  # Kept until the news or an app list changes.
         self._asked: dict[str, float] = {}
         self._dismissed: set[str] = set()
         self._seen: set[str] = set()
@@ -147,6 +149,7 @@ class NewsWatch:
                 if notices is not None:
                     state["worked"] = now
                     self._notices[source.key] = notices
+            self._matches = None
             self._save_news()
         return True
 
@@ -180,10 +183,12 @@ class NewsWatch:
     def _keep(self, agent_id: str, item: dict[str, Any]) -> None:
         self._products[agent_id] = products_on(item["apps"], item["os_family"])
         self._apps[agent_id] = item
+        self._matches = None
 
     def forget(self, agent_id: str) -> None:
         with self._lock:
             self._products.pop(agent_id, None)
+            self._matches = None
             self._asked.pop(agent_id, None)
             if self._apps.pop(agent_id, None) is not None:
                 self._save_apps()
@@ -238,6 +243,10 @@ class NewsWatch:
             ]
             advice = "The fault is at the provider, so a change on a computer is unlikely to help."
             name, listed = SERVICES[notice.subject].name, notice.subject in self._config.services
+        elif not notice.subject:
+            computers, listed = list(self._other_apps_named_by(notice)), False
+            name = notice.product if notice.product.startswith(notice.vendor) else f"{notice.vendor} {notice.product}"
+            advice = "Check that this app is up to date. It was matched by name, so read the notice to be sure."
         else:
             computers = [
                 {"id": agent_id, "detail": f"Version {products[notice.subject]}" if products[notice.subject] else ""}
@@ -252,6 +261,27 @@ class NewsWatch:
             notice.id, notice.kind, name, notice.title, notice.status, notice.since, advice, notice.url,
             computers, listed,
         )  # fmt: skip
+
+    def _other_apps_named_by(self, notice: Notice) -> list[dict[str, str]]:
+        """Compare a notice with every installed app that the catalogue does not know."""
+        if self._matches is None:
+            self._matches = {}
+            apps: dict[App, list[dict[str, str]]] = {}
+            for agent_id, item in self._apps.items():
+                family = item["os_family"]
+                for app in item["apps"]:
+                    row = {"id": agent_id, "detail": f"Has {app['name']} {app['version']}".strip()}
+                    apps.setdefault(App(app["name"], app["publisher"], family == "linux"), []).append(row)
+            unknown = [
+                (app.prepared(), rows)
+                for app, rows in apps.items()
+                if not any(p.matches(app.name, "linux" if app.linux else "windows") for p in PRODUCTS.values())
+            ]
+            for other in self._notices.get("exploited", []):
+                if not other.subject:
+                    name = NoticeName(other.vendor, other.product)
+                    self._matches[other.id] = [row for app, rows in unknown if name.names(app) for row in rows]
+        return self._matches.get(notice.id, [])
 
     def facts_for(self, agent_id: str, complaint: str) -> TicketFacts:
         """Return what is known about one computer, for its ticket.
@@ -317,25 +347,31 @@ class NewsWatch:
                 "collects_apps": self.collects_apps,
                 "alerts": [asdict(alert) for alert in self.alerts()],
                 "sources": sources if self.enabled else [],
-                "apps": self._top_apps() if self.collects_apps else [],
                 "computers_without_apps": [a for a in agent_ids if a not in self._apps] if self.collects_apps else [],
             }
 
-    def _top_apps(self) -> list[dict[str, Any]]:
-        """Return the apps found on the most computers, and whether any source covers them."""
-        found: dict[str, dict[str, Any]] = {}
-        for agent_id, item in self._apps.items():
-            for app in item["apps"]:
-                watched = any(p.matches(app["name"], item["os_family"]) for p in PRODUCTS.values())
-                row = found.setdefault(app["name"].lower(), {"name": app["name"], "on": set(), "watched": watched})
-                row["on"].add(agent_id)
-        # Linux lists every system package. Leave out the ones no source covers, or they would fill the table.
-        linux = {
-            app["name"].lower() for item in self._apps.values() if item["os_family"] == "linux" for app in item["apps"]
-        }
-        rows = [row for key, row in found.items() if row["watched"] or key not in linux]
+    def apps(self, search: str = "") -> dict[str, Any]:
+        """Return every app found on any computer, most common first. Long lists are cut, and the total says so."""
+        with self._lock:
+            found: dict[str, dict[str, Any]] = {}
+            for agent_id, item in self._apps.items():
+                for app in item["apps"]:
+                    row = found.setdefault(app["name"].lower(), {"name": app["name"], "on": set(), "service": ""})
+                    row["on"].add(agent_id)
+                    if len(row["on"]) == 1 and not row["service"]:
+                        row["service"] = next(
+                            (
+                                SERVICES[p.service].name
+                                for p in PRODUCTS.values()
+                                if p.service and p.matches(app["name"], item["os_family"])
+                            ),
+                            "",
+                        )
+        wanted = search.lower().strip()
+        rows = [row for key, row in found.items() if wanted in key]
         rows.sort(key=lambda row: (-len(row["on"]), row["name"].lower()))
-        return [{**row, "on": len(row["on"])} for row in rows[:TOP_APPS]]
+        shown = [{**row, "on": len(row["on"])} for row in rows[:APPS_SHOWN]]
+        return {"total": len(found), "found": len(rows), "apps": shown}
 
 
 def _windows_match(notice: Notice, system: dict[str, Any]) -> str:

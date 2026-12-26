@@ -23,7 +23,7 @@ from sentinelloop.inventory import clean_text
 from sentinelloop.watch.catalog import PRODUCTS, SERVICES
 
 MAX_BYTES = 12_000_000
-MAX_NOTICES = 200
+MAX_NOTICES = 500
 EXPLOITED_DAYS = 30
 _RELEASE_HEALTH = "https://learn.microsoft.com/en-us/windows/release-health/status-"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -35,7 +35,7 @@ class SourceError(RuntimeError):
 
 @dataclass
 class Notice:
-    """One official notice. `subject` is a key in the catalogue, so matching never reads the text."""
+    """One official notice. `subject` is a key in the catalogue. Matching never reads the title."""
 
     id: str
     kind: Literal["windows", "outage", "exploited"]
@@ -44,6 +44,9 @@ class Notice:
     url: str
     status: str = ""
     since: str = ""
+    # Set only for a security hole in a product that is not in the catalogue. `subject` is then empty.
+    vendor: str = ""
+    product: str = ""
     # Known Windows issues only.
     builds: list[int] = field(default_factory=list)
     server: bool | None = None
@@ -253,7 +256,7 @@ def parse_azure(text: str, service: str) -> list[Notice]:
 
 
 def parse_exploited(text: str) -> list[Notice]:
-    """Read CISA's list and keep recent entries about products in the catalogue."""
+    """Read CISA's list and keep recent entries. The Hub later compares each one with every installed app."""
     oldest = (datetime.now(timezone.utc) - timedelta(days=EXPLOITED_DAYS)).date().isoformat()
     rows = _rows(_json(text), "vulnerabilities")
     if len(rows) < 1000 or not all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(row.get("dateAdded"))) for row in rows):
@@ -264,19 +267,23 @@ def parse_exploited(text: str) -> list[Notice]:
         if added < oldest or not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve):
             continue
         vendor, product = (re.sub(r"\s+", " ", str(row.get(key) or "")).strip() for key in ("vendorProject", "product"))
-        for key, known in PRODUCTS.items():
-            if known.named_by(vendor, product):
-                notices.append(
-                    Notice(
-                        id=f"exploited:{key}:{cve}",
-                        kind="exploited",
-                        subject=key,
-                        title=clean_text(row.get("vulnerabilityName"), 200),
-                        url=f"https://nvd.nist.gov/vuln/detail/{cve}",
-                        status="under attack",
-                        since=added,
-                    )
+        known = [key for key, item in PRODUCTS.items() if item.named_by(vendor, product)]
+        if not known or product == "Multiple Products":
+            known.append("")  # Compare it by name with the apps that the catalogue does not know.
+        for key in known:
+            notices.append(
+                Notice(
+                    id=f"exploited:{key or 'other'}:{cve}",
+                    kind="exploited",
+                    subject=key,
+                    title=clean_text(row.get("vulnerabilityName"), 200),
+                    url=f"https://nvd.nist.gov/vuln/detail/{cve}",
+                    status="under attack",
+                    since=added,
+                    vendor="" if key else clean_text(vendor),
+                    product="" if key else clean_text(product),
                 )
+            )
     return notices
 
 

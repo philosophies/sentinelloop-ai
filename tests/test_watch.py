@@ -14,10 +14,11 @@ from conftest import FakeHost
 from sentinelloop.adapters.cli_adapter import current_os
 from sentinelloop.agent.daemon import AgentDaemon, AgentError
 from sentinelloop.config import ConfigError, WatchConfig, parse_config
-from sentinelloop.inventory import _macos_apps, clean_inventory, collect_inventory
+from sentinelloop.inventory import _flatpaks, _macos_apps, _snaps, _store_app, clean_inventory, collect_inventory
 from sentinelloop.support_engine import SupportEngine, Ticket
 from sentinelloop.watch.catalog import PRODUCTS, SERVICES, products_on
 from sentinelloop.watch.monitor import NewsWatch
+from sentinelloop.watch.names import App, NoticeName
 from sentinelloop.watch.sources import (
     SOURCES,
     SourceError,
@@ -188,7 +189,8 @@ def test_recent_security_holes_match_the_catalogue() -> None:
         ("RARLAB", "WinRAR", 3), ("RARLAB", "WinRAR", 45), ("Google", "Chromium V8", 1), ("Google", "Pixel", 1),
         ("Cisco", "IOS", 1),
     )  # fmt: skip
-    assert [n.subject for n in parse_exploited(text)] == ["winrar", "chrome", "edge"]
+    found = [(n.subject, n.product) for n in parse_exploited(text)]
+    assert found == [("winrar", ""), ("chrome", ""), ("edge", ""), ("", "Pixel"), ("", "IOS")]
     with pytest.raises(SourceError, match="incomplete"):
         parse_exploited('{"vulnerabilities": []}')
 
@@ -324,17 +326,73 @@ def test_state_survives_a_restart(tmp_path: Path, clock: Clock) -> None:
     assert make(tmp_path, clock, net).refresh()
 
 
-def test_the_app_table_says_what_is_not_covered(tmp_path: Path, clock: Clock) -> None:
+def test_every_app_is_listed_and_can_be_searched(tmp_path: Path, clock: Clock) -> None:
     watch = make(tmp_path, clock, Internet())
     other = {"name": "Internal Tool", "version": "1"}
     watch.record_apps("pc-1", "windows", windows(26200, 1, SLACK, other))
     watch.record_apps("pc-2", "windows", windows(26200, 1, SLACK))
     watch.record_apps("web", "linux", {"apps": [{"name": "libc6"}, {"name": "sudo"}]})
-    view = watch.view(["pc-1", "pc-2", "web", "pc-3"])
-    assert [(a["name"], a["on"], a["watched"]) for a in view["apps"]] == [
-        ("Slack", 2, True), ("Internal Tool", 1, False), ("sudo", 1, True),
+    assert [(a["name"], a["on"], a["service"]) for a in watch.apps()["apps"]] == [
+        ("Slack", 2, "Slack"), ("Internal Tool", 1, ""), ("libc6", 1, ""), ("sudo", 1, ""),
     ]  # fmt: skip
-    assert view["computers_without_apps"] == ["pc-3"]
+    assert watch.view(["pc-1", "pc-2", "web", "pc-3"])["computers_without_apps"] == ["pc-3"]
+    watch.record_apps("big", "linux", {"apps": [{"name": f"lib-{n}"} for n in range(6000)]})
+    full, some = watch.apps(), watch.apps(" LIB-59 ")
+    assert (full["total"], full["found"], len(full["apps"])) == (6004, 6004, 200) and some["found"] == 111
+
+
+def test_any_installed_app_can_match_a_security_hole(tmp_path: Path, clock: Clock) -> None:
+    holes = exploited(("Claris", "FileMaker Server", 2), ("Cisco", "IOS", 2), ("ImageMagick", "ImageMagick", 2))
+    watch = make(tmp_path, clock, Internet(exploited=holes))
+    watch.refresh()
+    app = {"name": "FileMaker Server", "version": "21.1", "publisher": "Claris International Inc."}
+    watch.record_apps("pc-1", "windows", windows(28000, 1, app, SLACK))
+    watch.record_apps("web", "linux", {"apps": [{"name": "imagemagick", "version": "7"}, {"name": "ios"}]})
+    found = {a.subject: a.computers for a in watch.alerts()}
+    assert found == {
+        "Claris FileMaker Server": [{"id": "pc-1", "detail": "Has FileMaker Server 21.1"}],
+        "ImageMagick": [{"id": "web", "detail": "Has imagemagick 7"}],
+        "Cisco IOS": [{"id": "web", "detail": "Has ios"}],
+    }
+    watch.forget("web")
+    assert [a.subject for a in watch.alerts()] == ["Claris FileMaker Server"]
+
+
+# Vendor and product as CISA writes them, then an app's name, its publisher, and whether they are the same thing.
+@pytest.mark.parametrize(
+    ("vendor", "product", "app", "publisher", "same"),
+    [
+        ("Zoho", "ManageEngine ServiceDesk Plus (SDP) / SupportCenter Plus", "ManageEngine ServiceDesk Plus", "Zoho Corp", True),
+        ("SolarWinds", "Web Help Desk", "SolarWinds Web Help Desk", "SolarWinds", True),
+        ("SimpleHelp", "SimpleHelp", "SimpleHelp Remote Support", "SimpleHelp Ltd", True),
+        ("Six Apart", "Movable Type", "Movable Type", "", True),
+        ("Cisco", "Multiple Products", "Cisco Secure Client", "Cisco Systems, Inc.", True),
+        ("Apple", "Multiple Products", "iTunes", "Apple Inc.", True),
+        ("Oracle", "VirtualBox", "Oracle VirtualBox 7.1", "Oracle and/or its affiliates", True),
+        ("Microsoft", "Microsoft", "Microsoft OneDrive", "Microsoft Corporation", False),
+        ("Drupal", "Core", "Core Temp 1.18", "ALCPU", False),
+        ("TeamViewer", "Desktop", "Desktop Calendar", "", False),
+        ("JetBrains", "TeamCity", "PyCharm", "JetBrains", False),
+        ("Citrix", "ShareFile", "Citrix Files", "Citrix", False),
+        ("Adobe", "Commerce and Magento", "Adobe Creative Cloud", "Adobe Inc.", False),
+        ("Someone Else", "FileMaker Server", "FileMaker Server", "Claris International Inc.", False),
+    ],
+)  # fmt: skip
+def test_names_agree_only_with_vendor_and_product(
+    vendor: str, product: str, app: str, publisher: str, same: bool
+) -> None:
+    assert NoticeName(vendor, product).names(App(app, publisher, False).prepared()) is same
+
+
+@pytest.mark.parametrize(
+    ("vendor", "product", "package", "same"),
+    [
+        ("Redis", "Redis", "redis-server", True), ("Redis", "Redis", "redis7", True), ("Redis", "Redis", "python3-redis", False),
+        ("Red Hat", "Polkit", "polkit", True), ("Drupal", "Core", "core", False), ("Apache", "Airflow", "apache-airflow", True),
+    ],
+)  # fmt: skip
+def test_linux_names_agree_in_full(vendor: str, product: str, package: str, same: bool) -> None:
+    assert NoticeName(vendor, product).names(App(package, "", True).prepared()) is same
 
 
 # -- privacy and safety ---------------------------------------------------------------------
@@ -427,6 +485,31 @@ def test_mac_apps_are_read_from_their_folder(tmp_path: Path) -> None:
     assert list(_macos_apps(tmp_path)) == [{"name": "Broken", "version": ""}, {"name": "Slack", "version": "4.41"}]
 
 
+def test_store_snap_and_flatpak_apps_are_read(tmp_path: Path) -> None:
+    assert _store_app("91750D7E.Slack_4.41.105.0_x64__8she8kybcnzg4") == {
+        "name": "Slack", "version": "4.41.105.0", "publisher": ""}  # fmt: skip
+    assert _store_app("Microsoft.WindowsCalculator_11.2_neutral_~_8wekyb3d8bbwe")["publisher"] == "Microsoft"
+    whatsapp = _store_app("5319275A.WhatsAppDesktop_2.24_x64__cv1g1gvanyjgm")
+    assert "whatsapp" in products_on([whatsapp], "windows")
+    assert _store_app("MSTeams_24.1_x64__8wekyb3d8bbwe")["name"] == "MSTeams"
+
+    meta = tmp_path / "snap" / "slack" / "current" / "meta"
+    meta.mkdir(parents=True)
+    (meta / "snap.yaml").write_text("name: slack\nversion: '4.41'\n", encoding="utf-8")
+    (tmp_path / "flat" / "com.discordapp.Discord" / "current").mkdir(parents=True)
+    assert list(_snaps(tmp_path / "snap")) == [{"name": "slack", "version": "4.41"}]
+    flat = list(_flatpaks(tmp_path / "flat"))
+    assert flat == [{"name": "Discord", "version": ""}]
+    assert set(products_on([*_snaps(tmp_path / "snap"), *flat], "linux")) == {"slack", "discord"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_windows_lists_store_apps() -> None:
+    from sentinelloop.inventory import _windows_store_apps
+
+    assert any(app["publisher"] == "Microsoft" for app in _windows_store_apps())
+
+
 def test_a_computer_can_refuse_to_share(tmp_path: Path) -> None:
     def agent(share: bool) -> AgentDaemon:
         config = parse_config({"agent": {"share_app_list": share}})
@@ -469,6 +552,7 @@ def test_the_hub_collects_and_shows_alerts(tmp_path: Path, clock: Clock, monkeyp
                 break
         assert alerts[0]["computers"] == [{"id": "pc-1", "detail": "Has Slack"}]
         assert client.get("/api/overview", headers=admin).json()["alerts"] == 1
+        assert client.get("/api/watch/apps?search=sla", headers=admin).json()["apps"][0]["name"] == "slack"
         body = {"id": alerts[0]["id"]}
         assert client.post("/api/watch/dismiss", headers=admin, json=body).status_code == 204
         assert client.post("/api/watch/dismiss", headers=admin, json={"id": "nope"}).status_code == 404

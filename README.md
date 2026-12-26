@@ -106,15 +106,16 @@ watch:
 | Source | What it warns about | Read |
 | --- | --- | --- |
 | Microsoft's Windows release health pages | Updates with known issues, matched to the exact Windows build | Every 4 hours |
-| CISA's list of exploited vulnerabilities | Security holes under attack in the last 30 days, in about 50 known apps and systems | Every 4 hours |
+| CISA's list of exploited vulnerabilities | Security holes added in the last 30 days, compared with every installed app | Every 4 hours |
 | Status pages of 16 services, such as Slack, Google Workspace, GitHub, and Azure | Open incidents | Every 5 minutes |
 
 Alerts appear on the dashboard under **News & outages**, with the computers to check and a link to the notice. A ticket also says so if the person's computer depends on a service that is down.
 
 - **It only warns.** It cannot run, suggest, or approve a command.
-- **It says when it cannot see.** A source that stops answering is shown as failing. The app table lists common apps that no source covers.
+- **It says when it cannot see.** A source that stops answering is shown as failing. The dashboard lists every installed app and says which have no status feed.
 - **It cannot tell if your version is safe** from a security hole. It tells you which computers to check.
-- **It misses some things.** Vendors often post late. Microsoft 365, Teams, and Zoom are not covered. Windows apps from the Microsoft Store, and Linux apps from Snap or Flatpak, are not in the app list.
+- **Matching goes by name.** About 50 common apps have exact patterns. For the rest, the vendor and product must agree, so an app that CISA names differently can be missed.
+- **It misses some things.** Vendors often post late. Outages of Microsoft 365, Teams, and Zoom are not covered. On Windows, apps that a person installed only for themselves appear while that person is signed in. Flatpak apps installed for one person, and programs copied without an installer, are not listed.
 
 ## Tiers
 

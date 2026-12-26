@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -778,6 +778,10 @@ def create_app(hub: Hub) -> FastAPI:
     @app.get("/api/watch")
     async def watch(_: Admin) -> dict[str, Any]:
         return await asyncio.to_thread(hub.news.view, [a.id for a in hub.registry.agents()])
+
+    @app.get("/api/watch/apps")
+    async def watch_apps(_: Admin, search: Annotated[str, Query(max_length=120)] = "") -> dict[str, Any]:
+        return await asyncio.to_thread(hub.news.apps, search)
 
     @app.post("/api/watch/dismiss", status_code=204)
     async def dismiss_alert(body: DismissBody, by: Admin) -> None:

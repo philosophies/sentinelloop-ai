@@ -1,6 +1,6 @@
 """The apps and online services the watch knows, and how to recognise them.
 
-An installed app matches a product only by the patterns below, never by a guess. `exploited` names the product as CISA
+These get exact patterns. All other installed apps are compared by name in `names`. `exploited` names the product as CISA
 writes it: (vendor, pattern for the whole product name).
 """
 
@@ -107,7 +107,7 @@ PRODUCTS: dict[str, Product] = {
     ),
     "acrobat": Product("Adobe Acrobat", r"Adobe Acrobat|Adobe Reader", exploited=(("Adobe", r"Acrobat.*|Reader.*"),)),
     "wps_office": Product("WPS Office", r"WPS Office", r"wps-office", (("Kingsoft", r"WPS Office"),)),
-    "whatsapp": Product("WhatsApp", r"WhatsApp", exploited=(("Meta Platforms", r"WhatsApp"),)),
+    "whatsapp": Product("WhatsApp", r"WhatsApp(Desktop)?", exploited=(("Meta Platforms", r"WhatsApp"),)),
     # Online services with an app
     "1password": Product("1Password", r"1Password", r"1password(-cli)?", service="1password"),
     "box": Product("Box", r"Box( Drive| Tools|$)", service="box"),

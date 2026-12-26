@@ -16,7 +16,7 @@ from typing import Any
 from sentinelloop.adapters.cli_adapter import current_os, run_process
 from sentinelloop.privacy import redact_secrets
 
-MAX_APPS = 5000
+MAX_APPS = 20_000
 MAX_TEXT = 120
 _UNPRINTABLE = re.compile(r"[^\S ]|[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
@@ -63,9 +63,9 @@ def collect_inventory() -> dict[str, Any]:
     if family == "windows":
         system, apps = _windows_build(), list(_windows_apps())
     elif family == "macos":
-        apps = list(_macos_apps(Path("/Applications")))
+        apps = [app for root in ("/Applications", "/System/Applications") for app in _macos_apps(Path(root))]
     else:
-        apps = _linux_packages()
+        apps = [*_linux_packages(), *_snaps(Path("/snap")), *_flatpaks(Path("/var/lib/flatpak/app"))]
         apps.append({"name": "linux-kernel", "version": platform.release()})
     return clean_inventory({"system": system, "apps": apps})
 
@@ -83,8 +83,36 @@ def _linux_packages() -> list[dict[str, str]]:
     return [{"name": row[0], "version": row[1]} for row in rows if len(row) == 2]
 
 
+def _snaps(folder: Path) -> Iterator[dict[str, str]]:
+    """Read snaps from their own folders, which needs no rights and no running service."""
+    for path in sorted(folder.glob("*/current/meta/snap.yaml")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        version = re.search(r"(?m)^version:\s*['\"]?([^'\"\s]+)", text)
+        yield {"name": path.parents[2].name, "version": version[1] if version else ""}
+
+
+def _flatpaks(folder: Path) -> Iterator[dict[str, str]]:
+    """Read apps installed for everyone. `com.slack.Slack` is listed as Slack. The folder does not tell the version."""
+    for path in sorted(folder.glob("*/current")):
+        yield {"name": path.parent.name.rpartition(".")[2], "version": ""}
+
+
+def _store_app(full_name: str) -> dict[str, str]:
+    """Read a Microsoft Store package name, such as `91750D7E.Slack_4.41.105.0_x64__8she8kybcnzg4`."""
+    name, _, rest = full_name.partition("_")
+    maker, dot, short = name.partition(".")
+    if not dot:
+        maker, short = "", name
+    # Many makers have a code instead of a name there.
+    publisher = "" if re.fullmatch(r"[0-9A-F]{8}|\d*[0-9A-F]{4,}|", maker) else re.sub(r"^\d+", "", maker)
+    return {"name": short.replace(".", " "), "version": rest.partition("_")[0], "publisher": publisher}
+
+
 def _macos_apps(folder: Path) -> Iterator[dict[str, str]]:
-    for path in sorted(folder.glob("*.app")):
+    for path in sorted([*folder.glob("*.app"), *folder.glob("*/*.app")]):
         try:
             with (path / "Contents" / "Info.plist").open("rb") as stream:
                 info = plistlib.load(stream)
@@ -156,6 +184,20 @@ if sys.platform == "win32":
                             "version": str(info.get("DisplayVersion", "")),
                             "publisher": str(info.get("Publisher", "")),
                         }
+        yield from _windows_store_apps()
+
+    def _windows_store_apps() -> Iterator[dict[str, str]]:
+        """Read the packages registered for everyone and for each person. The person is not reported."""
+        path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore"
+        access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as store:
+                for group in list(_subkeys(store)):
+                    if group == "Applications" or group.startswith("S-1-5-21-"):
+                        with winreg.OpenKey(store, group, 0, access) as folder:
+                            yield from (_store_app(name) for name in _subkeys(folder) if "_" in name)
+        except OSError:
+            return
 
 else:
 

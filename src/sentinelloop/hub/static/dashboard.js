@@ -244,6 +244,35 @@ function alertCard(a) {
       action(a.dismissed ? "Show again" : "Dismiss", () => post("/watch/dismiss", { id: a.id, dismissed: !a.dismissed }).then(draw))));
 }
 
+let appsBox = null;
+function appsPanel() {
+  // Kept between redraws, so a live update never wipes the search.
+  if (appsBox) return appsBox;
+  const search = el("input", { type: "search", maxlength: "120", placeholder: "Search by name", "aria-label": "Search apps" });
+  const count = el("p", { class: "small muted", role: "status" });
+  const rows = el("tbody", {});
+  let latest = 0;
+  const refresh = async () => {
+    const mine = ++latest;
+    const list = await api(`/watch/apps?search=${encodeURIComponent(search.value)}`);
+    if (mine !== latest) return; // A newer search has started.
+    const more = list.found > list.apps.length ? `, showing the ${list.apps.length} most common` : "";
+    count.textContent = search.value.trim() ? `${list.found} of ${list.total} apps match${more}.` : `${list.total} apps${more}.`;
+    rows.replaceChildren(...list.apps.map((a) => el("tr", {}, el("td", {}, a.name), el("td", { class: "num" }, String(a.on)),
+      el("td", {}, a.service ? `Yes, ${a.service}` : "No status feed"))));
+  };
+  let typing = 0;
+  search.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => attempt(null, refresh), 250); });
+  appsBox = el("details", { class: "panel", ontoggle: (e) => e.currentTarget.open && attempt(null, refresh) },
+    el("summary", {}, "All installed apps"),
+    el("div", { class: "stack" },
+      el("p", { class: "small muted" }, "Every app is compared with the list of security holes under attack. Outages can be watched only where the provider has a status feed."),
+      search, count,
+      el("div", { class: "scroll" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["App", "Computers", "Outages watched"].map((h) => el("th", { scope: "col" }, h)))), rows))));
+  return appsBox;
+}
+
 async function watchView() {
   const w = await api("/watch");
   if (!w.enabled) {
@@ -264,8 +293,7 @@ async function watchView() {
     w.computers_without_apps.length ? el("p", { class: "small muted" }, `No app list yet from: ${w.computers_without_apps.join(", ")}. An older agent needs an update to send one.`) : null,
     open.length ? open.map(alertCard) : el("p", { class: "panel" }, quiet),
     hidden.length ? el("details", {}, el("summary", {}, "Dismissed alerts"), el("div", { class: "stack" }, hidden.map(alertCard))) : null,
-    w.apps.length ? el("details", { class: "panel" }, el("summary", {}, "Most common apps"),
-      table(["App", "Computers", "Covered"], w.apps.map((a) => el("tr", {}, el("td", {}, a.name), el("td", { class: "num" }, String(a.on)), el("td", {}, a.watched ? "Yes" : "No official source yet"))))) : null,
+    w.collects_apps ? appsPanel() : null,
     el("details", { class: "panel", open: failing.length > 0 }, el("summary", {}, "Sources"),
       table(["Source", "Last read", "Problem"], w.sources.map((s) => el("tr", {},
         el("td", {}, el("a", { href: s.page, target: "_blank", rel: "noopener noreferrer" }, s.name)),
