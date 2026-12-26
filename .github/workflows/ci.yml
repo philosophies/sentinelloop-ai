@@ -49,6 +49,7 @@ jobs:
       - run: python proof/prove.py --skip-tests
 
   windows-gate:
+    timeout-minutes: 30
     runs-on: windows-latest  # A new virtual machine each time, so the test may change it
     steps:
       - uses: actions/checkout@v4

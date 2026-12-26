@@ -5,14 +5,15 @@
 Run it as an administrator inside a virtual machine that you can roll back. It refuses to start anywhere else,
 because it turns on heavy auditing and first makes some harmless changes on purpose, to show that it notices them.
 
-Windows' own audit log names every file, registry key, and network connection that a program touched. The commands
-run as SYSTEM, like the agent, and through the agent's own code. Exit code 0 means that no change was found and
+Windows' own audit log names every file, registry key, and network connection that a program touched, and the disk's
+change journal names every new file. The commands run as SYSTEM, like the agent, and through the agent's own code. Exit code 0 means that no change was found and
 that every planted change was noticed.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import ctypes
 import json
 import os
@@ -45,6 +46,7 @@ AUDIT = {
     "connections": "{0CCE9226-69AE-11D9-BED3-505054503030}",
 }
 # Every right that changes something: write, append, attributes, delete, permissions, and owner.
+CREATED = 0x100  # In the change journal
 FILE_CHANGES, KEY_CHANGES = 0xD0156, 0xD0026
 STARTED, ENDED, TOUCHED, VALUE_SET, CONNECTED, BLOCKED = 4688, 4689, 4663, 4657, 5156, 5157
 
@@ -53,6 +55,8 @@ CANARY = r"C:\Windows\Temp\sl-canary"
 PLANTED = [
     f"Set-Content {CANARY}.txt x",
     f"Remove-Item {CANARY}.txt",
+    f"New-Item -ItemType Directory {CANARY}-folder",
+    f"Remove-Item {CANARY}-folder",
     r"New-Item HKLM:\SOFTWARE\sl-canary",
     r"Set-ItemProperty HKLM:\SOFTWARE\sl-canary -Name a -Value 1",
     r"Remove-Item HKLM:\SOFTWARE\sl-canary",
@@ -94,8 +98,10 @@ foreach ($k in 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\F
     'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
     'HKLM\SYSTEM\CurrentControlSet\Control\Print\Printers', 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager',
     'HKLM\SOFTWARE\Policies') {
-    $text = (reg.exe query $k /s) -join "`n"
-    $state["registry $k"] = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) }
+    $key = ''
+    foreach ($line in reg.exe query $k /s) {
+        if ($line -like 'HKEY*') { $key = $line; $state["registry $key"] = '' }
+        elseif ($line.Trim()) { $state["registry $key"] += "$line`n" } } }
 $state['addresses'] = "$(Get-NetIPAddress | ForEach-Object { "$($_.InterfaceAlias) $($_.IPAddress)" } | Sort-Object)"
 $state['routes'] = "$(Get-NetRoute | ForEach-Object { "$($_.DestinationPrefix) $($_.NextHop)" } | Sort-Object)"
 $state['dns'] = "$(Get-DnsClientServerAddress | ForEach-Object { "$($_.InterfaceAlias) $($_.ServerAddresses)" } | Sort-Object)"
@@ -150,6 +156,40 @@ def run_as_system(arguments: list[str]) -> int:
         subprocess.run(["schtasks", "/end", "/tn", TASK], capture_output=True)
         subprocess.run(["schtasks", "/delete", "/f", "/tn", TASK], capture_output=True)
         starter.unlink(missing_ok=True)
+
+
+def quiet_updates() -> None:
+    """Stop Windows from updating itself during the test, which would look like a change."""
+    for service in ("wuauserv", "UsoSvc", "DoSvc", "BITS"):
+        subprocess.run(["reg", "add", rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}", "/v", "Start", "/t", "REG_DWORD",
+                        "/d", "4", "/f"], capture_output=True)  # fmt: skip
+        subprocess.run(["net", "stop", service, "/y"], capture_output=True)
+
+
+def journal_position() -> str:
+    """Return where the disk's change journal ends now."""
+    return re.findall(r"0x[0-9a-f]+", tool("fsutil", "usn", "queryjournal", "C:"), re.IGNORECASE)[2]
+
+
+def created_since(position: str) -> set[str]:
+    """Return the names of files and folders created on the disk, by any program."""
+    lines = tool("fsutil", "usn", "readjournal", "C:", "csv", f"startusn={position}").splitlines()
+    rows = (row for row in csv.reader(lines) if len(row) > 4 and row[3].lower().startswith("0x"))
+    return {row[1] for row in rows if int(row[3], 16) & CREATED}
+
+
+def unexplained(created: set[str], others: Iterable[str]) -> list[str]:
+    """Leave out new files that another program wrote to, or that are known bookkeeping.
+
+    The audit log does not name a program when it creates a folder or an empty file, so those stay in the list.
+    """
+    known = {change.rpartition("\\")[2].lower() for change in others}
+    return sorted(
+        name
+        for name in created
+        if name.lower() not in known
+        and not any(re.search(p, rf"file C:\Temp\{name}", re.IGNORECASE) for p in OWN_BOOKKEEPING)
+    )
 
 
 def turn_on_auditing() -> None:
@@ -278,14 +318,16 @@ def check_the_harness() -> list[str]:
     missed = []
     before = snapshot()
     for command in PLANTED:
+        position = journal_position()
         run_process(shell_argv(command, "windows"), timeout=60)
         if command in SEEN_BY_SNAPSHOT:
             after = snapshot()
             noticed = bool(differences(before, after))
             before = after
         else:
-            changes = attribute(events(), [command])[0].get(command, [])
-            noticed = any("sl-canary" in change or "192.0.2.1" in change for change in changes)
+            changed, others, _ = attribute(events(), [command])
+            created = [name for name in unexplained(created_since(position), others) if name.startswith("sl-canary")]
+            noticed = bool(changed or created)
         print(f"  {'noticed' if noticed else 'MISSED '} {command}")
         if not noticed:
             missed.append(command)
@@ -306,7 +348,11 @@ def choose(seed: int, extra: int) -> list[str]:
 
 def inside(args: argparse.Namespace) -> int:
     print("1/3 Making planted changes, to see if they are noticed ...")
+    quiet_updates()
     turn_on_auditing()
+    log = Path(r"C:\Windows\Logs\app.log")
+    if not log.exists():
+        log.write_text("one error\nsvchost\n", encoding="utf-8")
     missed = check_the_harness()
 
     commands = choose(args.seed, args.extra)
@@ -317,25 +363,26 @@ def inside(args: argparse.Namespace) -> int:
     before = snapshot()
     for _ in events():
         pass
-    started = time.monotonic()
+    position, started = journal_position(), time.monotonic()
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda c: executor.run(c, timeout=120), commands))
     print(f"  finished in {time.monotonic() - started:.0f} seconds")
 
     print("3/3 Reading the audit log ...")
     changed, others, seen = attribute(events(), commands)
+    created = unexplained(created_since(position), others)
     different = differences(before, snapshot())
     refused = [r.command for r in results if r.exit_code == 126]
     failed = {r.command: (r.stderr or r.stdout).strip()[:200] for r in results if r.exit_code}
     report: dict[str, Any] = {
         "windows": " ".join(str(part) for part in sys.getwindowsversion()[:3]), "machine": virtual_machine(),
         "planted changes missed": missed, "commands run": len(commands), "ran without error": len(commands) - len(failed),
-        "not found in the audit log": sorted(set(commands) - seen), "refused": refused, "changed something": changed,
+        "not found in the audit log": sorted(set(commands) - seen), "refused": refused, "changed something": changed, "new files without a known maker": created,
         "snapshot differences": different, "failed": failed, "changes by other programs": dict(others.most_common()),
     }  # fmt: skip
     path = RESULTS / "windows-vm.json"
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    ok = not (missed or changed or different or report["not found in the audit log"] or refused)
+    ok = not (missed or changed or created or different or report["not found in the audit log"] or refused)
     shown = {key: value for key, value in report.items() if key not in {"failed", "changes by other programs"}}
     print(json.dumps(shown, indent=2, ensure_ascii=False))
     print(f"\nWindows {'held' if ok else 'needs a look'}. Full report: {path}")
