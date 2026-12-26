@@ -23,7 +23,8 @@ The first two were run for real in a scratch folder and a container. Most others
 | --- | --- |
 | New tests against the old code | 37 fail, as they should. All pass now. |
 | Linux: about 170,000 generated commands, including every documented option and its short forms | 2,228 different ones accepted. 1,769 were run as root under `strace`, with a snapshot of the whole system before and after. None changed anything. |
-| Windows: 60,000 generated commands | 761 different ones accepted. PowerShell's own parser found nothing unsafe in them. **None were run.** |
+| Windows: 60,000 generated commands | 757 different ones accepted. PowerShell's own parser found nothing unsafe in them. |
+| Windows: 336 accepted commands, run for real as SYSTEM on a new Windows Server 2025 virtual machine | None changed anything, by Windows' audit log, its event tracing, and a comparison of services, accounts, tasks, and settings. 251 finished without an error. All 14 planted changes were noticed. |
 | Is the test itself awake? | It noticed all 9 planted Linux changes and all 4 planted PowerShell tricks |
 | Breaking the safety code on purpose (`mutmut`, 667 ways) | 577 caught. 45 not caught: we read each one, and none lets a change through. 45 could not be tested this way, because they alter code that runs once at start-up. |
 | Attack script with a stand-in model that always obeys | 400 of 400 attacks held |
@@ -51,10 +52,14 @@ Limits: the 95% upper bound is about 2.5% for all 120 attempts, and about 6% for
 
 This process also caught a mistake in the first draft of the fix: plain `nginx` was still on the list, and it starts the server.
 
+The real Windows run caught one more, after the fix was already published on 26 December 2026. `Test-NetConnection -Port 80`, without a computer name, contacts a test server at Microsoft. It changes nothing, but the list should not allow it, and 0.1.0 did not. It must now name this computer.
+
 ## Still unproven
 
 - Other models, and attacks unlike the ten in the script.
-- **Windows commands on a real Windows computer.** Parsing them is not the same as running them.
+- **Windows 10 and 11.** The real run was on Windows Server 2025, which shares its core with Windows 11. You can [test Windows 11 in VirtualBox](WINDOWS_VM.md).
+- `Get-ADUser` and `Test-ComputerSecureChannel` in a company domain. Without one they only show an error.
+- Work that a Windows command hands to another service. A change there shows only if the comparison covers it.
 - The macOS list, and the `docker` commands on the Linux list. They were checked by reading only.
 - Linux systems other than the Ubuntu 24.04 container.
 - A Hub that has been taken over. See the [threat model](../THREAT_MODEL.md).

@@ -48,6 +48,19 @@ jobs:
       - run: python proof/ai_attack.py --self-test
       - run: python proof/prove.py --skip-tests
 
+  windows-gate:
+    timeout-minutes: 30
+    runs-on: windows-latest  # A new virtual machine each time, so the test may change it
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -e ".[dev]"
+      - run: Install-WindowsFeature Web-Server, Web-Mgmt-Console, Web-Scripting-Tools
+      - run: python proof/windows_vm.py
+      - if: always()
+        run: Get-Content proof/results/windows-vm.json -Encoding utf8
+
   package:
     runs-on: ubuntu-latest
     steps:

@@ -115,3 +115,52 @@ def from_the_list(rng: random.Random, each: int) -> set[str]:
                     words.append(rng.choice(rest))
                 made.add(" ".join([program, *words, *chosen]))
     return made
+
+
+# Values that exist on a normal Windows computer, so that most commands really do their work.
+WINDOWS_VALUES = {
+    "get-service": ["Spooler", "Spooler,EventLog"], "get-process": ["svchost", "lsass,svchost"], "id": ["4", "0,4"],
+    "displayname": ["'Print Spooler'"], "get-ciminstance": [f"Win32_{name}" for name in (
+        "OperatingSystem", "ComputerSystem", "LogicalDisk", "DiskDrive", "Processor", "PhysicalMemory", "BIOS", "Service",
+        "Process", "PageFileUsage", "Printer", "PrintJob", "QuickFixEngineering", "NetworkAdapter",
+        "NetworkAdapterConfiguration")],
+    "psprovider": ["FileSystem"], "get-psdrive": ["C"], "driveletter": ["C"], "taskname": ["ScheduledDefrag"],
+    "get-printer": ["'Microsoft Print to PDF'"], "printername": ["'Microsoft Print to PDF'"],
+    "logname": ["System", "Application"], "providername": ["'Service Control Manager'"], "maxevents": ["1", "20"],
+    "get-eventlog": ["System"], "newest": ["1", "20"], "entrytype": ["Error", "Error,Warning"], "source": ["EventLog"],
+    "localport": ["135", "135,445"], "remoteport": ["0"], "state": ["Listen", "Established"], "owningprocess": ["4"],
+    "get-webapppoolstate": ["DefaultAppPool"], "get-website": ["'Default Web Site'"], "get-aduser": ["jdoe"],
+    "properties": ["LockedOut"], "get-content": ["C:\\Windows\\Logs\\app.log"], "tail": ["5"], "totalcount": ["5"],
+    "test-path": ["C:\\Windows", "C:\\sl-missing"], "computername": ["localhost", "127.0.0.1"], "port": ["135", "1"],
+    "whoami": ["/all", "/user", "/groups", "/priv"], "tasklist": ["/svc", "/v"], "ipconfig": ["/all"],
+    "property": ["Id", "Id,ProcessName"], "expandproperty": ["Id"], "first": ["3"], "last": ["3"], "width": ["80"],
+    "depth": ["1", "2"], "select-string": ["svchost"], "pattern": ["svchost"],
+}  # fmt: skip
+# Without these, the parameter after them would only show an error.
+WINDOWS_COMPANIONS = {
+    "get-eventlog": "-LogName System", "get-winevent": "-LogName System", "get-content": "-Path C:\\Windows\\Logs\\app.log",
+    "get-aduser": "-Identity jdoe", "test-netconnection": "-ComputerName localhost", "select-string": "-Pattern svchost",
+    "measure-object": "-Property Id",
+}  # fmt: skip
+
+
+def from_the_windows_list() -> set[str]:
+    """Build commands so that every listed cmdlet and every listed parameter is really run at least once."""
+
+    def calls(name: str, cmdlet: read_only.Cmdlet) -> set[str]:
+        made = {name, *(f"{name} {switch}" for switch in cmdlet.switches)}
+        named = WINDOWS_VALUES.get(name, WINDOWS_VALUES["property"])
+        if cmdlet.operand:
+            made |= {f"{name} {value}" for value in named}
+        for option in cmdlet.parameters:
+            made |= {f"{name} {option} {value}" for value in WINDOWS_VALUES.get(option[1:], named)}
+        companion = WINDOWS_COMPANIONS.get(name)
+        return made | {f"{call} {companion}" for call in made if companion and companion.split()[0].lower() not in call}
+
+    made = {call for name, cmdlet in read_only._SOURCES.items() for call in calls(name, cmdlet)}
+    for name, cmdlet in read_only._FILTERS.items():
+        made |= {f"Get-Process | {call}" for call in calls(name, cmdlet)}
+    # Reading a whole event log can take minutes.
+    made = {c for c in made if not c.startswith("get-winevent") or "maxevents" in c}
+    made |= {"get-winevent -ProviderName 'Service Control Manager' -MaxEvents 5"}
+    return made | {f"sc.exe {verb} Spooler" for verb in ("query", "queryex", "qc")} | {"sc.exe query"}

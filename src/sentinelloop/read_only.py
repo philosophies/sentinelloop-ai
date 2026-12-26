@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 _NOT_PROVABLE = "uses shell features that cannot be proven read-only"
 _ASCII = re.compile(r"[\t -~]*")
@@ -262,15 +262,21 @@ def _posix(command: str, programs: Mapping[str, tuple[Form, ...]]) -> str:
 
 @dataclass(frozen=True)
 class Cmdlet:
-    """The parameters a cmdlet may have. Names are lower case and matched in full."""
+    """The parameters a cmdlet may have. Names are lower case and matched in full.
+
+    `needs` names one parameter that must be there, for a cmdlet whose default is not safe.
+    """
 
     parameters: Mapping[str, str] = field(default_factory=dict)
     switches: frozenset[str] = frozenset()
     operand: str = ""
     required: bool = False
+    needs: str = ""
 
     def accepts(self, args: list[str]) -> bool:
         """Return True only if every argument is listed."""
+        if self.needs and self.needs not in {arg.lower() for arg in args}:
+            return False
         index, given = 0, False
         operand = self.operand
         while index < len(args):
@@ -349,7 +355,10 @@ _SOURCES: dict[str, Cmdlet] = {
         _WINDOWS_LOG, required=True, path=_WINDOWS_LOG, literalpath=_WINDOWS_LOG, tail=_NUMBER, totalcount=_NUMBER
     ),
     "test-path": _cmdlet(_WINDOWS_PATH, required=True, path=_WINDOWS_PATH, literalpath=_WINDOWS_PATH),
-    "test-netconnection": _cmdlet(required=True, computername=r"(?i)(localhost|127\.0\.0\.1)", port=_NUMBER),
+    # Without a computer name it contacts a test server at Microsoft.
+    "test-netconnection": replace(
+        _cmdlet(computername=r"(?i)(localhost|127\.0\.0\.1)", port=_NUMBER), needs="-computername"
+    ),
     # No parameters: -Repair would reset the computer's domain password.
     "test-computersecurechannel": _cmdlet(),
     "hostname": _cmdlet(),
