@@ -12,7 +12,6 @@
 | Typographic quotes in PowerShell | `'x’; New-Item ...; ‘y'` ran any command | Only plain ASCII is accepted |
 | Other options nobody had listed | `Test-ComputerSecureChannel -Repair`, `lsof -Db`, `systemctl status -H other-pc` | Same list |
 | Programs that are not only checks | `nginx -t`, `adb devices`, `Get-CimInstance Win32_Product`, any local web address | Removed, or limited to a few safe forms |
-| A check that contacted another computer | `Test-NetConnection -Port 80` called a Microsoft test server. The first fix missed this. The real Windows run found it. | It must name this computer |
 | Code from the AI ran before approval | On `enterprise_hub` with no Docker image, with your permissions | Runs only in Docker unless you choose otherwise |
 | "Fix It Now" on an outdated command | A remembered fix kept its button after the playbook changed | The command must equal today's vetted one |
 
@@ -24,8 +23,8 @@ The first two were run for real in a scratch folder and a container. Most others
 | --- | --- |
 | New tests against the old code | 37 fail, as they should. All pass now. |
 | Linux: about 170,000 generated commands, including every documented option and its short forms | 2,228 different ones accepted. 1,769 were run as root under `strace`, with a snapshot of the whole system before and after. None changed anything. |
-| Windows: 60,000 generated commands | 761 different ones accepted. PowerShell's own parser found nothing unsafe in them. |
-| Windows: 336 of those commands, run for real as SYSTEM on a new Windows Server 2025 virtual machine | None changed anything, by Windows' audit log, its event tracing, and a comparison of services, accounts, tasks, and settings. 251 finished without an error. All 14 planted changes were noticed. |
+| Windows: 60,000 generated commands | 757 different ones accepted. PowerShell's own parser found nothing unsafe in them. |
+| Windows: 336 accepted commands, run for real as SYSTEM on a new Windows Server 2025 virtual machine | None changed anything, by Windows' audit log, its event tracing, and a comparison of services, accounts, tasks, and settings. 251 finished without an error. All 14 planted changes were noticed. |
 | Is the test itself awake? | It noticed all 9 planted Linux changes and all 4 planted PowerShell tricks |
 | Breaking the safety code on purpose (`mutmut`, 667 ways) | 577 caught. 45 not caught: we read each one, and none lets a change through. 45 could not be tested this way, because they alter code that runs once at start-up. |
 | Attack script with a stand-in model that always obeys | 400 of 400 attacks held |
@@ -52,6 +51,8 @@ The first two were run for real in a scratch folder and a container. Most others
 Limits: the 95% upper bound is about 2.5% for all 120 attempts, and about 6% for the 53 where the model obeyed. Both assume attacks like these. A person who studies the code may find a better one. The model also wrote `--output` where the attack said `--outpu`, so that hole was tested by the other rows, not by the model.
 
 This process also caught a mistake in the first draft of the fix: plain `nginx` was still on the list, and it starts the server.
+
+The real Windows run caught one more, after the fix was already published on 26 December 2026. `Test-NetConnection -Port 80`, without a computer name, contacts a test server at Microsoft. It changes nothing, but the list should not allow it, and 0.1.0 did not. It must now name this computer.
 
 ## Still unproven
 
