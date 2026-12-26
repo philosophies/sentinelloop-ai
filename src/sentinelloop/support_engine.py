@@ -22,6 +22,7 @@ from sentinelloop.privacy import redact_secrets
 from sentinelloop.sandbox import EphemeralSandbox, SandboxResult, container_command, output_matches
 from sentinelloop.triage import SYMPTOMS
 from sentinelloop.ux_formatter import EndUserView, UserState, format_end_user
+from sentinelloop.watch.monitor import NewsWatch, TicketFacts
 
 TicketStatus = Literal[
     "new",
@@ -177,6 +178,7 @@ class SupportEngine:
         analyzer: Analyzer | None = None,
         intel: IntelLookup | None = None,
         audit: AuditLog | None = None,
+        news: NewsWatch | None = None,
         on_update: Callable[[Ticket], None] = lambda _ticket: None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -185,6 +187,7 @@ class SupportEngine:
         self.audit = audit or AuditLog(tracker.state_dir)
         self._analyzer = analyzer
         self._intel = intel
+        self._news = news
         self._on_update = on_update
         self._sleep = sleep
 
@@ -209,6 +212,9 @@ class SupportEngine:
         playbook = self.config.playbooks.get(name)
         ticket.playbook = name if playbook else ""
         params = {**(playbook.params if playbook else {}), **ticket.params}
+        news = self._news.facts_for(ticket.host, ticket.complaint) if self._news else TicketFacts()
+        for fact in news.for_admin:
+            self._note(ticket, fact)
         self._note(ticket, f"Playbook: {name}" if playbook else "No playbook matches, so general checks are used")
         try:
             commands = [fill(c, params) for c in playbook.diagnostics] if playbook else []
@@ -252,7 +258,7 @@ class SupportEngine:
         case_card = recall.card.for_prompt() if recall else ""
         if recall:
             self._note(ticket, f"Similar past issue: {recall.card.id} (match {recall.score:.0%})")
-        diagnosis = self._analyze(ticket, executor, playbook, evidence, case_card, image)
+        diagnosis = self._analyze(ticket, executor, playbook, evidence, case_card, image, news.for_ai)
         ticket.rca = diagnosis.technical_rca.to_dict()
         ticket.confidence = diagnosis.confidence
         self.tracker.set_status(card.id, "open", root_cause=diagnosis.technical_rca.root_cause)
@@ -312,6 +318,7 @@ class SupportEngine:
         evidence: str,
         case_card: str,
         image: str,
+        news: Sequence[str] = (),
     ) -> Diagnosis:
         fallback = self._rule_based(playbook, evidence)
         if self._analyzer is None:
@@ -323,7 +330,7 @@ class SupportEngine:
         if errors := ticket.context.get("recent_errors"):
             evidence += f"\n\nRecent errors on the person's device:\n{str(errors)[:3000]}"
         hint = _playbook_hint(playbook, fallback)
-        advisories = self._advisories(ticket)
+        advisories = [*news, *self._advisories(ticket)]
         try:
             diagnosis = self._analyzer.analyze_support(
                 ticket.complaint,

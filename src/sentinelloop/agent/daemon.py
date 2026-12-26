@@ -32,6 +32,7 @@ from sentinelloop.adapters.web_adapter import visit
 from sentinelloop.audit import AuditLog
 from sentinelloop.config import Config, HealthCheck
 from sentinelloop.guardrails import blocked_reason
+from sentinelloop.inventory import collect_inventory
 from sentinelloop.models import atomic_write, ensure_state_dir
 from sentinelloop.sandbox import EphemeralSandbox
 from sentinelloop.triage import collect_metrics, recent_errors
@@ -116,6 +117,7 @@ class AgentDaemon:
             "web_check": self._web_check,
             "mobile_check": self._mobile_check,
             "sandbox_replay": self._sandbox_replay,
+            "inventory": self._inventory,
         }
 
     @property
@@ -224,6 +226,12 @@ class AgentDaemon:
 
     def _health(self, _payload: dict[str, Any]) -> dict[str, Any]:
         return {"metrics": collect_metrics(), "recent_errors": recent_errors()}
+
+    def _inventory(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._config.agent.share_app_list:
+            raise AgentError("This computer is set not to share its app list")
+        self._audit.write("app_list_shared")
+        return collect_inventory()
 
     def _web_check(self, payload: dict[str, Any]) -> dict[str, Any]:
         steps = payload.get("steps") or []

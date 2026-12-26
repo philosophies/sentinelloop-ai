@@ -41,6 +41,19 @@ online_intel:
   # Glob patterns for internal package names that must never be looked up.
   private_packages: []
 
+watch:
+  # Warns on the dashboard when a bad Windows update, an outage, or a security hole under
+  # attack affects a protected computer. It only warns. It never changes a computer.
+  # Every Hub reads the same public pages, so they do not show which apps you use.
+  enabled: false
+  # Ask each agent once a day for its installed apps and Windows build. The list stays on
+  # the Hub. Without it, only the services below are watched.
+  collect_apps: false
+  # Services to watch even if no computer has their app: 1password, azure, box, claude,
+  # cloudflare, confluence, discord, dropbox, figma, github, google_cloud,
+  # google_workspace, jira, openai, slack, trello
+  services: []
+
 stability:
   required_clean_passes: 3              # values below 3 are raised to 3
   pass_interval_seconds: 5
@@ -79,6 +92,7 @@ agent:
   hub_url: ""
   telemetry_interval_seconds: 30
   read_only: false                      # true = refuse every state-changing command
+  share_app_list: true                  # false = never send the app list, even if the Hub asks
 
 # What `--mode general` tests. If `checks` is empty, SentinelLoop detects pytest,
 # npm, Go, and Cargo projects.
