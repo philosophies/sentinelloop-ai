@@ -3,7 +3,7 @@ on: {push: {branches: [tmp/print-task]}}
 permissions: {contents: read}
 jobs:
   look:
-    strategy: {fail-fast: false, matrix: {what: [idle, print]}}
+    strategy: {fail-fast: false, matrix: {what: [run]}}
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -13,9 +13,9 @@ jobs:
           function s($l){ $t=Get-ScheduledTask @n; $i=$t|Get-ScheduledTaskInfo; "$([DateTime]::UtcNow.ToString('HH:mm:ss')) $l | enabled=$($t.Settings.Enabled) state=$($t.State) last=$($i.LastRunTime) result=$($i.LastTaskResult)" }
           (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
           s start
-          Export-ScheduledTask @n
-          if ('${{ matrix.what }}' -eq 'print') {
+          
+          Start-ScheduledTask @n; Start-Sleep 5; s 'after running it once'; if ($false) {
             foreach($c in "Get-Service -Name Spooler","get-ciminstance Win32_Printer","get-ciminstance Win32_PrintJob","get-printer","get-printer -name 'Microsoft Print to PDF'","get-printjob -printername 'Microsoft Print to PDF'"){
               powershell -NoProfile -Command $c | Out-Null; Start-Sleep 6; s $c }
           }
-          foreach($i in 1..16){ Start-Sleep 15; s "wait $i" }
+          foreach($i in 1..2){ Start-Sleep 15; s "wait $i" }
