@@ -40,8 +40,12 @@ def test_changes_are_credited_to_the_right_command() -> None:
         started("0x20", "0x99"),  # Windows uses numbers again
         wrote("0x20", "C:\\also-someone-else"),
     ]
+    rows = [{**row, "time": f"2026-12-26T03:00:{second:02}.1234567Z"} for second, row in enumerate(rows)]
+    rows.append(
+        {"id": windows_vm.NEW, "time": "2026-12-26T03:00:01.5000000Z", "ProcessId": "0x10", "new": "registry a\\b"}
+    )
     found, others, seen = windows_vm.attribute(rows, ["Get-Date"])
-    assert found == {"Get-Date": ["?: connected to 192.0.2.1:81", "a.exe: file C:\\bad"]}
+    assert found == {"Get-Date": ["?: connected to 192.0.2.1:81", "?: new registry a\\b", "a.exe: file C:\\bad"]}
     assert set(others) == {"a.exe: file C:\\someone-else", "a.exe: file C:\\also-someone-else"}
     assert seen == {"Get-Date"}
 

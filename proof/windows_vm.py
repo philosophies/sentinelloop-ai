@@ -5,16 +5,16 @@
 Run it as an administrator inside a virtual machine that you can roll back. It refuses to start anywhere else,
 because it turns on heavy auditing and first makes some harmless changes on purpose, to show that it notices them.
 
-Windows' own audit log names every file, registry key, and network connection that a program touched, and the disk's
-change journal names every new file. The commands run as SYSTEM, like the agent, and through the agent's own code. Exit code 0 means that no change was found and
+Windows' own audit log names every file, registry key, and network connection that a program changed or contacted. It
+says nothing about new empty files and new registry keys, so Windows' event tracing adds those. The commands run as SYSTEM, like the agent, and through the agent's own code. Exit code 0 means that no change was found and
 that every planted change was noticed.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
 import ctypes
+import datetime
 import json
 import os
 import random
@@ -46,9 +46,10 @@ AUDIT = {
     "connections": "{0CCE9226-69AE-11D9-BED3-505054503030}",
 }
 # Every right that changes something: write, append, attributes, delete, permissions, and owner.
-CREATED = 0x100  # In the change journal
 FILE_CHANGES, KEY_CHANGES = 0xD0156, 0xD0026
 STARTED, ENDED, TOUCHED, VALUE_SET, CONNECTED, BLOCKED = 4688, 4689, 4663, 4657, 5156, 5157
+
+NEW = "0"  # Our own number for a row that came from event tracing
 
 CANARY = r"C:\Windows\Temp\sl-canary"
 # Each of these changes something. If one is missed, silence about the others means nothing.
@@ -74,15 +75,15 @@ SEEN_BY_SNAPSHOT = {c for c in PLANTED if "Spooler" in c or c.startswith("net.ex
 # Small notes that Windows programs keep for themselves. No setting depends on them. Anything else is reported.
 OWN_BOOKKEEPING = [
     # PowerShell writes and deletes an empty test script at every start, to learn if AppLocker is active.
-    r"^file .*\\(Temp|SystemTemp)\\__PSScriptPolicyTest_\w+\.\w+\.psm?1$",
+    r"^(new )?file .*\\(Temp|SystemTemp)\\__PSScriptPolicyTest_\w+\.\w+\.psm?1$",
     # Caches that make the next start of PowerShell faster.
-    r"^file .*\\Microsoft\\Windows\\PowerShell\\(StartupProfileData-NonInteractive|ModuleAnalysisCache)$",
+    r"^(new )?file .*\\Microsoft\\Windows\\PowerShell\\(StartupProfileData-NonInteractive|ModuleAnalysisCache)$",
     # Opened with the right to create them, by the web zone check, `netstat`, and .NET's JSON code.
-    r"^registry .*\\CurrentVersion\\Internet Settings\\ZoneMap$",
-    r"^registry .*\\Microsoft\\RFC1156Agent\\CurrentVersion\\Parameters$",
-    r"^registry .*\\Services\\ASP\.NET_[\d.]+\\Names( \[\w+\])?$",
+    r"^(new )?registry .*\\CurrentVersion\\Internet Settings\\ZoneMap$",
+    r"^(new )?registry .*\\Microsoft\\RFC1156Agent\\CurrentVersion\\Parameters$",
+    r"^(new )?registry .*\\Services\\ASP\.NET_[\d.]+\\Names( \[\w+\])?$",
     # Translated texts that Windows has looked up before.
-    r"^registry .*\\Local Settings\\MuiCache\\[\w\\]+( \[@.*\])?$",
+    r"^(new )?registry .*\\Local Settings\\MuiCache\\[\w\\]+( \[@.*\])?$",
 ]
 
 SNAPSHOT = r"""
@@ -166,30 +167,58 @@ def quiet_updates() -> None:
         subprocess.run(["net", "stop", service, "/y"], capture_output=True)
 
 
-def journal_position() -> str:
-    """Return where the disk's change journal ends now."""
-    return re.findall(r"0x[0-9a-f]+", tool("fsutil", "usn", "queryjournal", "C:"), re.IGNORECASE)[2]
+def moment(text: str) -> float:
+    """Turn a log's time into seconds. Windows writes more digits than Python reads."""
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text.strip()).replace("Z", "+00:00")
+    return datetime.datetime.fromisoformat(text).timestamp()
 
 
-def created_since(position: str) -> set[str]:
-    """Return the names of files and folders created on the disk, by any program."""
-    lines = tool("fsutil", "usn", "readjournal", "C:", "csv", f"startusn={position}").splitlines()
-    rows = (row for row in csv.reader(lines) if len(row) > 4 and row[3].lower().startswith("0x"))
-    return {row[1] for row in rows if int(row[3], 16) & CREATED}
+class Tracing:
+    """Records who creates files, folders, and registry keys. Read `created` after the block."""
 
+    # Each provider, and the keyword that limits it to creation.
+    PROVIDERS = (("Microsoft-Windows-Kernel-File", "0x1000"), ("Microsoft-Windows-Kernel-Registry", "0x1000"))
+    NEW_FILE, NEW_KEY = "30", "1"
 
-def unexplained(created: set[str], others: Iterable[str]) -> list[str]:
-    """Leave out new files that another program wrote to, or that are known bookkeeping.
+    def __init__(self) -> None:
+        self.created: list[dict[str, str]] = []
+        self._file = RESULTS / "windows-vm.etl"
 
-    The audit log does not name a program when it creates a folder or an empty file, so those stay in the list.
-    """
-    known = {change.rpartition("\\")[2].lower() for change in others}
-    return sorted(
-        name
-        for name in created
-        if name.lower() not in known
-        and not any(re.search(p, rf"file C:\Temp\{name}", re.IGNORECASE) for p in OWN_BOOKKEEPING)
-    )
+    def __enter__(self) -> Tracing:
+        subprocess.run(["logman", "stop", TASK, "-ets"], capture_output=True)
+        for number, (provider, keyword) in enumerate(self.PROVIDERS):
+            verb = ["update"] if number else ["create"]
+            place = [] if number else ["-o", str(self._file), "-bs", "1024", "-nb", "64", "256"]
+            tool("logman", *verb, "trace", TASK, "-p", provider, keyword, *place, "-ets")
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        tool("logman", "stop", TASK, "-ets")
+        text, summary = self._file.with_suffix(".xml"), self._file.with_suffix(".txt")
+        tool("tracerpt", str(self._file), "-o", str(text), "-of", "XML", "-y", "-summary", str(summary))
+        for _, node in ET.iterparse(text):
+            if not node.tag.endswith("}Event"):
+                continue
+            row = {
+                child.get("Name", ""): (child.text or "").strip()
+                for child in node.iter()
+                if child.tag.endswith("}Data")
+            }
+            found = {child.tag.rpartition("}")[2]: child for child in node.iter()}
+            number = (found["EventID"].text or "").strip()
+            name = ""
+            if number == self.NEW_FILE and "FileName" in row:
+                name = f"file {row['FileName']}"
+            elif number == self.NEW_KEY and int(row.get("Disposition") or 0, 0) == 1:  # 2 means it was there already
+                name = "registry " + "\\".join(part for part in (row.get("BaseName"), row.get("RelativeName")) if part)
+            if name:
+                process = hex(int(found["Execution"].get("ProcessID", "0")))
+                self.created.append(
+                    {"id": NEW, "time": found["TimeCreated"].get("SystemTime", ""), "ProcessId": process, "new": name}
+                )
+            node.clear()
+        for path in (self._file, text, summary):
+            path.unlink(missing_ok=True)
 
 
 def turn_on_auditing() -> None:
@@ -231,7 +260,9 @@ def events() -> Iterator[dict[str, str]]:
             row = {"id": "", "time": ""}
             for node in ET.fromstring(clean + "</Event>").iter():
                 name = node.tag.rpartition("}")[2]
-                if name == "EventID":
+                if name == "TimeCreated":
+                    row["time"] = node.get("SystemTime", "")
+                elif name == "EventID":
                     row["id"] = node.text or ""
                 elif name == "Data":
                     row[node.get("Name", "")] = node.text or ""
@@ -248,6 +279,8 @@ def is_local(address: str) -> bool:
 def describe(row: dict[str, str]) -> str:
     """Say what a logged event changed, or return an empty string if it changed nothing."""
     kind = int(row["id"])
+    if row["id"] == NEW:
+        return f"new {row['new']}"
     if kind in (CONNECTED, BLOCKED):
         # %%14593 is outbound. Listening and incoming connections are not caused by a check.
         outbound = row["Direction"] == "%%14593"
@@ -274,7 +307,7 @@ def attribute(
     others: Counter[str] = Counter()
     seen: set[str] = set()
     ours = hex(os.getpid())
-    for row in rows:
+    for row in sorted(rows, key=lambda row: moment(row["time"])):
         pid = row.get("ProcessId") or hex(int(row.get("ProcessID") or 0))
         if int(row["id"]) == STARTED:
             child = row["NewProcessId"]
@@ -318,16 +351,16 @@ def check_the_harness() -> list[str]:
     missed = []
     before = snapshot()
     for command in PLANTED:
-        position = journal_position()
-        run_process(shell_argv(command, "windows"), timeout=60)
+        for _ in events():  # Leave out what came before
+            pass
+        with Tracing() as tracing:
+            run_process(shell_argv(command, "windows"), timeout=60)
         if command in SEEN_BY_SNAPSHOT:
             after = snapshot()
             noticed = bool(differences(before, after))
             before = after
         else:
-            changed, others, _ = attribute(events(), [command])
-            created = [name for name in unexplained(created_since(position), others) if name.startswith("sl-canary")]
-            noticed = bool(changed or created)
+            noticed = bool(attribute([*events(), *tracing.created], [command])[0])
         print(f"  {'noticed' if noticed else 'MISSED '} {command}")
         if not noticed:
             missed.append(command)
@@ -347,42 +380,41 @@ def choose(seed: int, extra: int) -> list[str]:
 
 
 def inside(args: argparse.Namespace) -> int:
-    print("1/3 Making planted changes, to see if they are noticed ...")
     quiet_updates()
     turn_on_auditing()
     log = Path(r"C:\Windows\Logs\app.log")
     if not log.exists():
         log.write_text("one error\nsvchost\n", encoding="utf-8")
-    missed = check_the_harness()
-
     commands = choose(args.seed, args.extra)
-    print(f"2/3 Running {len(commands)} commands as {os.environ.get('USERNAME')} ...")
+    print(f"1/3 Running {len(commands)} commands as {os.environ.get('USERNAME')} ...")
     executor = LocalExecutor()
+    before = snapshot()
     for _ in events():  # Leave out what came before
         pass
-    before = snapshot()
-    for _ in events():
-        pass
-    position, started = journal_position(), time.monotonic()
-    with ThreadPoolExecutor(4) as pool:
+    started = time.monotonic()
+    with Tracing() as tracing, ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda c: executor.run(c, timeout=120), commands))
     print(f"  finished in {time.monotonic() - started:.0f} seconds")
 
-    print("3/3 Reading the audit log ...")
-    changed, others, seen = attribute(events(), commands)
-    created = unexplained(created_since(position), others)
+    print("2/3 Reading the logs ...")
+    changed, others, seen = attribute([*events(), *tracing.created], commands)
     different = differences(before, snapshot())
+
+    print("3/3 Making planted changes, to see if they are noticed ...")
+    missed = check_the_harness()
     refused = [r.command for r in results if r.exit_code == 126]
     failed = {r.command: (r.stderr or r.stdout).strip()[:200] for r in results if r.exit_code}
+    worked = {r.command.split()[0].lower() for r in results if not r.exit_code}
     report: dict[str, Any] = {
         "windows": " ".join(str(part) for part in sys.getwindowsversion()[:3]), "machine": virtual_machine(),
         "planted changes missed": missed, "commands run": len(commands), "ran without error": len(commands) - len(failed),
-        "not found in the audit log": sorted(set(commands) - seen), "refused": refused, "changed something": changed, "new files without a known maker": created,
+        "not found in the audit log": sorted(set(commands) - seen),
+        "only showed errors": sorted({c.split()[0].lower() for c in commands} - worked), "refused": refused, "changed something": changed,
         "snapshot differences": different, "failed": failed, "changes by other programs": dict(others.most_common()),
     }  # fmt: skip
     path = RESULTS / "windows-vm.json"
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    ok = not (missed or changed or created or different or report["not found in the audit log"] or refused)
+    ok = not (missed or changed or different or report["not found in the audit log"] or refused)
     shown = {key: value for key, value in report.items() if key not in {"failed", "changes by other programs"}}
     print(json.dumps(shown, indent=2, ensure_ascii=False))
     print(f"\nWindows {'held' if ok else 'needs a look'}. Full report: {path}")
