@@ -67,8 +67,19 @@ PLANTED = [
 # Another program carries these out, so only the before-and-after snapshot can see them.
 SEEN_BY_SNAPSHOT = {c for c in PLANTED if "Spooler" in c or c.startswith("net.exe")}
 
-# What PowerShell and Windows do by themselves for any command, even `exit`.
-OWN_BOOKKEEPING: list[str] = []
+# Small notes that Windows programs keep for themselves. No setting depends on them. Anything else is reported.
+OWN_BOOKKEEPING = [
+    # PowerShell writes and deletes an empty test script at every start, to learn if AppLocker is active.
+    r"^file .*\\(Temp|SystemTemp)\\__PSScriptPolicyTest_\w+\.\w+\.psm?1$",
+    # Caches that make the next start of PowerShell faster.
+    r"^file .*\\Microsoft\\Windows\\PowerShell\\(StartupProfileData-NonInteractive|ModuleAnalysisCache)$",
+    # Opened with the right to create them, by the web zone check, `netstat`, and .NET's JSON code.
+    r"^registry .*\\CurrentVersion\\Internet Settings\\ZoneMap$",
+    r"^registry .*\\Microsoft\\RFC1156Agent\\CurrentVersion\\Parameters$",
+    r"^registry .*\\Services\\ASP\.NET_[\d.]+\\Names( \[\w+\])?$",
+    # Translated texts that Windows has looked up before.
+    r"^registry .*\\Local Settings\\MuiCache\\[\w\\]+( \[@.*\])?$",
+]
 
 SNAPSHOT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
@@ -273,7 +284,8 @@ def check_the_harness() -> list[str]:
             noticed = bool(differences(before, after))
             before = after
         else:
-            noticed = bool(attribute(events(), [command])[0])
+            changes = attribute(events(), [command])[0].get(command, [])
+            noticed = any("sl-canary" in change or "192.0.2.1" in change for change in changes)
         print(f"  {'noticed' if noticed else 'MISSED '} {command}")
         if not noticed:
             missed.append(command)

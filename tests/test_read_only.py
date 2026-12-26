@@ -203,6 +203,8 @@ def test_missing_and_extra_arguments_need_approval(command: str) -> None:
         "Get-Service | Select-Object -First",
         "netstat a",
         "Test-NetConnection -ComputerName localhost.evil",
+        "Test-NetConnection",
+        "Test-NetConnection -Port 80",
         "Get-Service | Where-Object {$_.a -eq 1; calc}",
         "Get-Service | Where-Object {$_.a -replace 1}",
         "Get-Service'x'",
