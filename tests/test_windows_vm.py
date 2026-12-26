@@ -7,7 +7,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "proof"))
 
 import windows_vm
-
 from sentinelloop.adapters.cli_adapter import shell_argv
 
 
