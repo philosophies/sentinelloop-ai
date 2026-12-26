@@ -49,7 +49,7 @@ cd C:\sentinelloop
 .venv\Scripts\python proof\windows_vm.py
 ```
 
-The script refuses to start on a computer that is not a virtual machine. It first makes 12 harmless changes on purpose, to show that it notices them. Then it runs the real commands as SYSTEM, the account that the agent uses.
+The script refuses to start on a computer that is not a virtual machine. It runs the real commands as SYSTEM, the account that the agent uses. Then it makes 14 harmless changes on purpose, to show that it notices them.
 
 | Last line | Meaning |
 | --- | --- |

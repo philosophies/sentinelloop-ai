@@ -159,12 +159,15 @@ def run_as_system(arguments: list[str]) -> int:
         starter.unlink(missing_ok=True)
 
 
-def quiet_updates() -> None:
-    """Stop Windows from updating itself during the test, which would look like a change."""
+def settle() -> None:
+    """Keep Windows from changing things by itself during the test."""
     for service in ("wuauserv", "UsoSvc", "DoSvc", "BITS"):
         subprocess.run(["reg", "add", rf"HKLM\SYSTEM\CurrentControlSet\Services\{service}", "/v", "Start", "/t", "REG_DWORD",
                         "/d", "4", "/f"], capture_output=True)  # fmt: skip
         subprocess.run(["net", "stop", service, "/y"], capture_output=True)
+    # This task is overdue on a new computer, and switches itself off after its first run.
+    subprocess.run(["schtasks", "/run", "/tn", r"\Microsoft\Windows\Printing\PrintJobCleanupTask"], capture_output=True)
+    time.sleep(10)
 
 
 def moment(text: str) -> float:
@@ -380,7 +383,7 @@ def choose(seed: int, extra: int) -> list[str]:
 
 
 def inside(args: argparse.Namespace) -> int:
-    quiet_updates()
+    settle()
     turn_on_auditing()
     log = Path(r"C:\Windows\Logs\app.log")
     if not log.exists():
